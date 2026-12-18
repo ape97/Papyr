@@ -89,11 +89,9 @@ enum OCR {
 
     /// Annotations survive a page rebuild (copied, so the original page stays intact for undo).
     static func moveAnnotations(from old: PDFPage, to new: PDFPage, dropping drop: (PDFAnnotation) -> Bool = { _ in false }) {
-        guard old.rotation % 360 == 0 else { return }
-        let origin = old.bounds(for: .cropBox).origin
         for a in old.annotations where !drop(a) {
             guard let copy = a.copy() as? PDFAnnotation else { continue }
-            copy.bounds = a.bounds.offsetBy(dx: -origin.x, dy: -origin.y)
+            copy.bounds = PageGeometry.toDisplay(a.bounds, on: old)
             new.addAnnotation(copy)
         }
     }

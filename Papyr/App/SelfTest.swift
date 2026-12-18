@@ -1,7 +1,7 @@
 import AppKit
 import PDFKit
 
-/// Headless checks of the core logic: `Papyr.app/Contents/MacOS/Papyr --selftest` prints RESULT: GREEN/RED.
+/// Headless checks of the core logic: `PAPYR_SELFTEST=1 Papyr.app/Contents/MacOS/Papyr` prints RESULT: GREEN/RED.
 @MainActor
 enum SelfTest {
     private static var failures: [String] = []
@@ -56,34 +56,6 @@ enum SelfTest {
     // MARK: Tests
 
     static func execute() async {
-        if CommandLine.arguments.contains("--redact-debug") {
-            let rf = PDFFile(document: makeSamplePDF())
-            let hits = Redactor.marksForSearch("SECRET123", in: rf.pdf)
-            print("hits", hits.count)
-            hits.forEach { $0.0.addAnnotation($0.1) }
-            let pend = Redactor.pending(in: rf.pdf)
-            print("pending", pend.count, pend.first?.marks.count ?? -1)
-            let r = Redactor.render(pend[0].page, rects: pend[0].marks.map(\.bounds), hiding: pend[0].marks, dpi: 200)
-            print("render", r != nil)
-            let lines = OCR.recognize(r!.0, pageSize: r!.1)
-            print("lines", lines.count)
-            let np = OCR.rasterPage(image: r!.0, size: r!.1, lines: lines)
-            print("raster page", np != nil)
-            let n = await rf.applyRedactions(dpi: 200)
-            print("applied", n)
-            return
-        }
-        if CommandLine.arguments.contains("--ocr-debug") {
-            let d = makeSamplePDF(); let pg = d.page(at: 0)!
-            print("render…"); let t0 = Date()
-            let (img, size) = Redactor.render(pg, rects: [], hiding: [], dpi: 200)!
-            print("rendered", Date().timeIntervalSince(t0))
-            let lines = OCR.recognize(img, pageSize: size)
-            print("recognized sync", lines.count, Date().timeIntervalSince(t0))
-            let l2 = await Task.detached { OCR.recognize(img, pageSize: size) }.value
-            print("recognized detached", l2.count, Date().timeIntervalSince(t0))
-            return
-        }
         // Fonts
         let doc = makeSamplePDF()
         let page = doc.page(at: 0)!
@@ -122,6 +94,12 @@ enum SelfTest {
         _ = stampPixel
         check(stampPixels, "signature image persists in the saved PDF")
         check(back.annotations.contains { $0.contents == "Added text" }, "added text annotation persists")
+
+        // Inline editor really holds and edits text
+        let ed = InlineEditor(text: "abc", font: NSFont.systemFont(ofSize: 12), color: .black, background: nil, multiline: false)
+        ed.configure(frame: NSRect(x: 0, y: 0, width: 100, height: 20), scale: 1)
+        ed.insertText("x", replacementRange: NSRange(location: 3, length: 0))
+        check(ed.string == "abcx", "inline editor keeps and edits text (\(ed.string))")
 
         // Text edit: replace a line, original must be hidden, new text visible in the same place
         let editDoc = makeSamplePDF()
@@ -166,7 +144,7 @@ enum SelfTest {
         check(file.pdf.pageCount == 4, "duplicate")
         let extracted = file.extract([file.pdf.page(at: 0)!, file.pdf.page(at: 1)!])
         check(extracted.pageCount == 2, "extract")
-        step { file.crop(file.pdf.page(at: 0)!, to: CGRect(x: 50, y: 50, width: 300, height: 300)) }
+        step { file.crop([file.pdf.page(at: 0)!], to: CGRect(x: 50, y: 50, width: 300, height: 300)) }
         check(file.pdf.page(at: 0)!.bounds(for: .cropBox).width == 300, "crop")
 
         // True redaction

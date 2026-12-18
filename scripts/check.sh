@@ -9,7 +9,8 @@ if ! grep -q "BUILD SUCCEEDED" "$log"; then grep -E "error:" "$log" | head; prin
 warn=$(grep -c "\.swift:.*warning:" "$log" || true)
 (( warn > 0 )) && { grep "\.swift:.*warning:" "$log" | sort -u | head; print "RESULT: RED ($warn warnings)"; exit 1 }
 out=$(mktemp)
-build/Build/Products/Release/Papyr.app/Contents/MacOS/Papyr --selftest >"$out" 2>&1 &
+rm -rf ~/Library/Saved\ Application\ State/io.github.ape97.papyr.savedState
+PAPYR_SELFTEST=1 build/Build/Products/Release/Papyr.app/Contents/MacOS/Papyr -ApplePersistenceIgnoreState YES -NSQuitAlwaysKeepsWindows NO >"$out" 2>&1 &
 pid=$!
 for _ in {1..90}; do kill -0 $pid 2>/dev/null || break; sleep 1; done
 kill -0 $pid 2>/dev/null && { kill $pid; print "RESULT: RED (self-test timed out)"; exit 1 }

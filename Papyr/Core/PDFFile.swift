@@ -157,19 +157,26 @@ final class PDFFile: ReferenceFileDocument {
         return out
     }
 
-    func crop(_ page: PDFPage, to rect: CGRect) {
-        let old = page.bounds(for: .cropBox)
-        let new = rect.intersection(old)
-        guard new.width > 10, new.height > 10 else { return }
-        perform("Crop", redo: { page.setBounds(new, for: .cropBox) }, undo: { page.setBounds(old, for: .cropBox) }, pages: true)
+    /// Crops every page to `rect` (clamped to each page's own box) as one undo step.
+    func crop(_ pages: [PDFPage], to rect: CGRect) {
+        let changes = pages.compactMap { p -> (PDFPage, CGRect, CGRect)? in
+            let old = p.bounds(for: .cropBox), new = rect.intersection(old)
+            return new.width > 10 && new.height > 10 ? (p, old, new) : nil
+        }
+        guard !changes.isEmpty else { return }
+        perform("Crop", redo: { changes.forEach { $0.0.setBounds($0.2, for: .cropBox) } },
+                undo: { changes.forEach { $0.0.setBounds($0.1, for: .cropBox) } }, pages: true)
     }
 
     // MARK: Redaction and OCR (page replacement)
 
     /// Swaps pages for rebuilt ones; undo swaps them back.
-    func replace(_ pairs: [(old: PDFPage, new: PDFPage)], name: String) {
-        guard !pairs.isEmpty else { return }
+    @discardableResult
+    func replace(_ all: [(old: PDFPage, new: PDFPage)], name: String) -> Int {
         let doc = pdf
+        // Pages deleted while the (slow) rebuild ran are skipped.
+        let pairs = all.filter { doc.index(for: $0.old) != NSNotFound }
+        guard !pairs.isEmpty else { return 0 }
         func swap(_ items: [(from: PDFPage, to: PDFPage)]) {
             for item in items {
                 let i = doc.index(for: item.from)
@@ -179,6 +186,7 @@ final class PDFFile: ReferenceFileDocument {
             }
         }
         perform(name, redo: { swap(pairs.map { ($0.old, $0.new) }) }, undo: { swap(pairs.map { ($0.new, $0.old) }) }, pages: true)
+        return pairs.count
     }
 
     /// Burns all pending redaction marks in. Returns the number of pages rebuilt.
@@ -198,9 +206,9 @@ final class PDFFile: ReferenceFileDocument {
             if let page = OCR.rasterPage(image: image, size: size, lines: lines) { pairs.append((item.page, page)) }
             progress?(Double(n + 1) / Double(work.count))
         }
-        replace(pairs, name: "Apply Redactions")
-        pdf.documentAttributes = [:]   // title/author/keywords may leak what was redacted
-        return pairs.count
+        let done = replace(pairs, name: "Apply Redactions")
+        if done > 0 { pdf.documentAttributes = [:] }   // title/author/keywords may leak what was redacted
+        return done
     }
 
     /// Adds a searchable text layer to the given pages.
@@ -216,7 +224,6 @@ final class PDFFile: ReferenceFileDocument {
             }
             progress?(Double(n + 1) / Double(todo.count))
         }
-        replace(pairs, name: "Recognize Text")
-        return pairs.count
+        return replace(pairs, name: "Recognize Text")
     }
 }

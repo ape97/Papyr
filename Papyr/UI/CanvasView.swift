@@ -29,10 +29,20 @@ final class CanvasView: PDFView {
         backgroundColor = .underPageBackgroundColor
         pageBreakMargins = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged), name: .PDFViewScaleChanged, object: self)
-        if let clip = documentView?.enclosingScrollView?.contentView {
-            clip.postsBoundsChangedNotifications = true
-            NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged), name: NSView.boundsDidChangeNotification, object: clip)
-        }
+        observeScrolling()
+    }
+
+    private var observingScroll = false
+    private func observeScrolling() {
+        guard !observingScroll, let clip = documentView?.enclosingScrollView?.contentView else { return }
+        observingScroll = true
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged), name: NSView.boundsDidChangeNotification, object: clip)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observeScrolling()
     }
 
     @objc private func viewportChanged() { commitEditor() }
@@ -189,9 +199,7 @@ final class CanvasView: PDFView {
             file.add(Annotate.redactionMark(r), to: page, name: String(localized: "Mark for Redaction"))
         case .crop:
             guard r.width > 20, r.height > 20 else { return }
-            if ws.cropAllPages {
-                for p in ws.pages { file.crop(p, to: r) }
-            } else { file.crop(page, to: r) }
+            file.crop(ws.cropAllPages ? ws.pages : [page], to: r)
             ws.tool = .browse
         default: break
         }
@@ -406,14 +414,22 @@ final class CanvasView: PDFView {
 /// Plain text editor laid over the page while text is being typed.
 final class InlineEditor: NSTextView {
     var onFinish: ((String, Bool) -> Void)?
-    private let multiline: Bool
+    private var multiline = false
     private var finished = false
-    private let baseFont: NSFont
+    private var baseFont = NSFont.systemFont(ofSize: 12)
 
-    init(text: String, font: NSFont, color: NSColor, background: NSColor?, multiline: Bool) {
+    override init(frame: NSRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+    }
+
+    convenience init(text: String, font: NSFont, color: NSColor, background: NSColor?, multiline: Bool) {
+        // Explicit text stack: an NSTextView created without one cannot hold text.
+        let storage = NSTextStorage(), layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 10_000, height: 10_000))
+        storage.addLayoutManager(layout); layout.addTextContainer(container)
+        self.init(frame: .zero, textContainer: container)
         self.multiline = multiline
         self.baseFont = font
-        super.init(frame: .zero, textContainer: nil)
         isRichText = false
         string = text
         textColor = color
