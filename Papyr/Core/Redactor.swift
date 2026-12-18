@@ -1,0 +1,58 @@
+import AppKit
+import PDFKit
+
+/// True redaction: affected pages are rebuilt as flat images with black boxes burned in, so the covered
+/// text, vectors and images no longer exist anywhere in the file. Untouched pages are left alone.
+enum Redactor {
+    static func marks(on page: PDFPage) -> [PDFAnnotation] {
+        page.annotations.filter(Annotate.isRedactionMark)
+    }
+
+    /// Pages that carry at least one mark, with their marks.
+    static func pending(in doc: PDFDocument) -> [(index: Int, page: PDFPage, marks: [PDFAnnotation])] {
+        (0..<doc.pageCount).compactMap { i in
+            guard let p = doc.page(at: i) else { return nil }
+            let m = marks(on: p)
+            return m.isEmpty ? nil : (i, p, m)
+        }
+    }
+
+    /// Marks for every hit of `text` in the document.
+    static func marksForSearch(_ text: String, in doc: PDFDocument) -> [(PDFPage, PDFAnnotation)] {
+        guard !text.isEmpty else { return [] }
+        var out: [(PDFPage, PDFAnnotation)] = []
+        for sel in doc.findString(text, withOptions: [.caseInsensitive, .diacriticInsensitive]) {
+            for line in sel.selectionsByLine() {
+                for page in line.pages {
+                    let b = line.bounds(for: page).insetBy(dx: -1, dy: -1)
+                    out.append((page, Annotate.redactionMark(b)))
+                }
+            }
+        }
+        return out
+    }
+
+    /// Renders the page (annotations included, marks hidden) at `dpi` with black boxes burned in.
+    static func render(_ page: PDFPage, rects: [CGRect], hiding marks: [PDFAnnotation], dpi: CGFloat) -> (CGImage, CGSize)? {
+        let size = PageGeometry.displaySize(page)
+        var scale = dpi / 72
+        let maxPixels: CGFloat = 60_000_000
+        if size.width * size.height * scale * scale > maxPixels { scale = sqrt(maxPixels / (size.width * size.height)) }
+        let w = max(Int(size.width * scale), 1), h = max(Int(size.height * scale), 1)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.scaleBy(x: scale, y: scale)
+        let shown = marks.map { ($0, $0.shouldDisplay) }
+        marks.forEach { $0.shouldDisplay = false }
+        // PDFPage.draw lays the (possibly rotated) crop box out with its origin at the context origin.
+        page.draw(with: .cropBox, to: ctx)
+        shown.forEach { $0.0.shouldDisplay = $0.1 }
+        ctx.setFillColor(NSColor.black.cgColor)
+        for r in rects { ctx.fill(PageGeometry.toDisplay(r, on: page).insetBy(dx: -0.5, dy: -0.5)) }
+        guard let image = ctx.makeImage() else { return nil }
+        return (image, size)
+    }
+}

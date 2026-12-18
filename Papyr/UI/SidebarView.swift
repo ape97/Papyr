@@ -1,0 +1,75 @@
+import SwiftUI
+import PDFKit
+import UniformTypeIdentifiers
+
+/// Page thumbnails: click to jump, drag to reorder, right-click for page actions.
+struct SidebarView: View {
+    @Bindable var ws: Workspace
+
+    var body: some View {
+        let _ = ws.pagesRevision
+        List(selection: $ws.selectedPages) {
+            ForEach(ws.pages, id: \.self) { page in
+                PageRow(ws: ws, page: page)
+                    .tag(ObjectIdentifier(page))
+                    .listRowSeparator(.hidden)
+                    .contextMenu { menu(for: page) }
+            }
+            .onMove { from, to in
+                let pages = ws.pages
+                ws.file.move(from.map { pages[$0] }, to: to)
+            }
+        }
+        .listStyle(.sidebar)
+        .onChange(of: ws.selectedPages) { _, new in
+            if new.count == 1, let p = ws.pages.first(where: { new.contains(ObjectIdentifier($0)) }) { ws.goTo(p) }
+        }
+    }
+
+    @ViewBuilder private func menu(for page: PDFPage) -> some View {
+        let targets = ws.selectedPages.contains(ObjectIdentifier(page)) ? ws.pages.filter { ws.selectedPages.contains(ObjectIdentifier($0)) } : [page]
+        Button("Rotate Left", systemImage: "rotate.left") { ws.file.rotate(targets, by: -90) }
+        Button("Rotate Right", systemImage: "rotate.right") { ws.file.rotate(targets, by: 90) }
+        Divider()
+        Button("Insert Blank Page After", systemImage: "doc.badge.plus") { ws.file.insertBlank(after: ws.file.pdf.index(for: page)) }
+        Button("Insert Pages From File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: ws.file.pdf.index(for: page)) }
+        Button("Duplicate", systemImage: "plus.square.on.square") { ws.file.duplicate(targets) }
+        Button("Extract to New PDF…", systemImage: "square.and.arrow.up") { Actions.extract(ws, pages: targets) }
+        Divider()
+        Button("Delete", systemImage: "trash", role: .destructive) { ws.file.delete(targets) }
+    }
+}
+
+private struct PageRow: View {
+    let ws: Workspace
+    let page: PDFPage
+
+    var body: some View {
+        let _ = ws.contentRevision
+        let index = ws.file.pdf.index(for: page)
+        VStack(spacing: 4) {
+            Image(nsImage: ThumbnailCache.image(for: page, revision: ws.contentRevision))
+                .resizable().scaledToFit()
+                .frame(maxWidth: 130, maxHeight: 170)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.accentColor, lineWidth: ws.currentPage == index ? 2 : 0))
+            Text("\(index + 1)").font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+    }
+}
+
+enum ThumbnailCache {
+    private static let cache = NSCache<NSString, NSImage>()
+    static func image(for page: PDFPage, revision: Int) -> NSImage {
+        let key = "\(ObjectIdentifier(page).hashValue)-\(revision)-\(page.rotation)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let size = PageGeometry.displaySize(page)
+        let k = 170 / max(size.height, 1)
+        let img = page.thumbnail(of: CGSize(width: max(size.width * k, 20) * 2, height: 340), for: .cropBox)
+        cache.setObject(img, forKey: key)
+        return img
+    }
+}

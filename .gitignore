@@ -1,0 +1,6 @@
+build/
+DerivedData/
+# Generated from project.yml by XcodeGen
+*.xcodeproj/
+.DS_Store
+Config/Local.xcconfig

@@ -1,0 +1,235 @@
+import SwiftUI
+import PDFKit
+
+enum Tool: String, CaseIterable, Identifiable {
+    case browse, text, markup, draw, shape, sign, image, redact, crop, note
+    var id: String { rawValue }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .browse: "Select"
+        case .text: "Text"
+        case .markup: "Highlight"
+        case .draw: "Draw"
+        case .shape: "Shapes"
+        case .sign: "Sign"
+        case .image: "Image"
+        case .redact: "Redact"
+        case .crop: "Crop"
+        case .note: "Note"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .browse: "cursorarrow"
+        case .text: "textformat"
+        case .markup: "highlighter"
+        case .draw: "pencil.tip"
+        case .shape: "square.on.circle"
+        case .sign: "signature"
+        case .image: "photo"
+        case .redact: "rectangle.and.pencil.and.ellipsis"
+        case .crop: "crop"
+        case .note: "note.text"
+        }
+    }
+
+    var shortcut: Character {
+        switch self {
+        case .browse: "v"
+        case .text: "t"
+        case .markup: "h"
+        case .draw: "d"
+        case .shape: "s"
+        case .sign: "g"
+        case .image: "i"
+        case .redact: "r"
+        case .crop: "c"
+        case .note: "n"
+        }
+    }
+}
+
+enum MarkupKind: String, CaseIterable {
+    case highlight, underline, strikeOut
+    var subtype: PDFAnnotationSubtype {
+        switch self {
+        case .highlight: .highlight
+        case .underline: .underline
+        case .strikeOut: .strikeOut
+        }
+    }
+    var title: LocalizedStringKey {
+        switch self {
+        case .highlight: "Highlight"
+        case .underline: "Underline"
+        case .strikeOut: "Strike Through"
+        }
+    }
+}
+
+/// Per-window UI state shared by the SwiftUI shell and the AppKit canvas.
+@MainActor @Observable
+final class Workspace {
+    var file: PDFFile
+    weak var canvas: CanvasView?
+
+    var tool: Tool = .browse { didSet { if tool != oldValue { canvas?.toolChanged() } } }
+    var markup: MarkupKind = .highlight
+    var shape: Shape = .rectangle
+    var color: NSColor = NSColor(srgbRed: 1, green: 0.86, blue: 0.2, alpha: 1)
+    var lineWidth: CGFloat = 3
+    var fontOverride: NSFont?
+    var detectedStyle: TextStyle?
+    var cropAllPages = false
+    var selectedSignature: SavedSignature?
+
+    var currentPage = 0
+    var pagesRevision = 0
+    var contentRevision = 0
+    var selectedPages: Set<ObjectIdentifier> = []
+    var hasSelectedAnnotation = false
+    var redactionCount = 0
+
+    var searchText = ""
+    var matches: [PDFSelection] = []
+    var matchIndex = 0
+
+    var busy: String?
+    var progress: Double?
+    var toast: String?
+    var showSignatureSheet = false
+    var showPasswordSheet = false
+    var showAreYouSure = false
+
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    init(file: PDFFile) {
+        self.file = file
+        // Snapshot hook for scripts/shot.sh: start with a given tool (PAPYR_TOOL=redact).
+        if let name = ProcessInfo.processInfo.environment["PAPYR_TOOL"], let t = Tool(rawValue: name) { tool = t }
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: .papyrPagesChanged, object: file, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pagesChanged() }
+        })
+        observers.append(nc.addObserver(forName: .papyrContentChanged, object: file, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.contentChanged() }
+        })
+    }
+
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+    func pagesChanged() {
+        pagesRevision += 1; contentRevision += 1
+        canvas?.layoutDocumentView()
+        canvas?.refresh()
+        refreshRedactionCount()
+    }
+
+    func contentChanged() {
+        contentRevision += 1
+        canvas?.refresh()
+        refreshRedactionCount()
+    }
+
+    func refreshRedactionCount() {
+        redactionCount = Redactor.pending(in: file.pdf).reduce(0) { $0 + $1.marks.count }
+    }
+
+    func show(_ text: String) {
+        toast = text
+        let current = text
+        Task { try? await Task.sleep(for: .seconds(2.6)); if toast == current { toast = nil } }
+    }
+
+    // MARK: Pages
+
+    var pages: [PDFPage] { (0..<file.pdf.pageCount).compactMap { file.pdf.page(at: $0) } }
+
+    func targetPages() -> [PDFPage] {
+        let chosen = pages.filter { selectedPages.contains(ObjectIdentifier($0)) }
+        if !chosen.isEmpty { return chosen }
+        return file.pdf.page(at: currentPage).map { [$0] } ?? []
+    }
+
+    func goTo(_ page: PDFPage) {
+        canvas?.go(to: page)
+        currentPage = file.pdf.index(for: page)
+    }
+
+    // MARK: Search
+
+    func runSearch() {
+        let q = searchText.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { matches = []; canvas?.highlightedSelections = nil; return }
+        matches = file.pdf.findString(q, withOptions: [.caseInsensitive, .diacriticInsensitive])
+        matches.forEach { $0.color = NSColor.systemYellow.withAlphaComponent(0.6) }
+        canvas?.highlightedSelections = matches
+        matchIndex = -1
+        nextMatch()
+    }
+
+    func nextMatch(_ step: Int = 1) {
+        guard !matches.isEmpty else { return }
+        matchIndex = ((matchIndex + step) % matches.count + matches.count) % matches.count
+        let m = matches[matchIndex]
+        canvas?.setCurrentSelection(m, animate: true)
+        canvas?.go(to: m)
+    }
+
+    // MARK: Operations
+
+    func recognizeText() {
+        guard busy == nil else { return }
+        busy = String(localized: "Recognizing text…"); progress = 0
+        Task {
+            let pagesToDo = pages
+            let n = await file.recognizeText(in: pagesToDo) { [self] p in progress = p }
+            busy = nil; progress = nil
+            show(n == 0 ? String(localized: "Nothing to recognize – every page already has text.")
+                        : String(localized: "Text recognized on \(n) page(s). Search and select now work."))
+        }
+    }
+
+    func applyRedactions() {
+        guard busy == nil, redactionCount > 0 else { return }
+        busy = String(localized: "Redacting…"); progress = 0
+        Task {
+            let n = await file.applyRedactions { [self] p in progress = p }
+            busy = nil; progress = nil
+            show(String(localized: "Redacted for good on \(n) page(s)."))
+        }
+    }
+
+    func redactSearch(_ text: String) {
+        let items = Redactor.marksForSearch(text, in: file.pdf)
+        file.add(items, name: "Mark for Redaction")
+        show(items.isEmpty ? String(localized: "No match found.") : String(localized: "\(items.count) place(s) marked."))
+    }
+
+    func redactSelection() {
+        guard let sel = canvas?.currentSelection else { return }
+        var items: [(PDFPage, PDFAnnotation)] = []
+        for line in sel.selectionsByLine() {
+            for page in line.pages { items.append((page, Annotate.redactionMark(line.bounds(for: page).insetBy(dx: -1, dy: -1)))) }
+        }
+        file.add(items, name: "Mark for Redaction")
+        canvas?.clearSelection()
+    }
+
+    func clearMarks() {
+        let items = Redactor.pending(in: file.pdf).flatMap { item in item.marks.map { (item.page, $0) } }
+        guard !items.isEmpty else { return }
+        file.perform("Clear Marks", redo: { items.forEach { $0.0.removeAnnotation($0.1) } },
+                     undo: { items.forEach { $0.0.addAnnotation($0.1) } })
+    }
+}
+
+struct WorkspaceKey: FocusedValueKey { typealias Value = Workspace }
+extension FocusedValues {
+    var workspace: Workspace? {
+        get { self[WorkspaceKey.self] }
+        set { self[WorkspaceKey.self] = newValue }
+    }
+}

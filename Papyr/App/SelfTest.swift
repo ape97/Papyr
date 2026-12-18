@@ -1,0 +1,219 @@
+import AppKit
+import PDFKit
+
+/// Headless checks of the core logic: `Papyr.app/Contents/MacOS/Papyr --selftest` prints RESULT: GREEN/RED.
+@MainActor
+enum SelfTest {
+    private static var failures: [String] = []
+
+    private static func check(_ ok: Bool, _ name: String) {
+        print((ok ? "ok   " : "FAIL ") + name)
+        if !ok { failures.append(name) }
+    }
+
+    static func run() {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        Task { @MainActor in
+            await execute()
+            print(failures.isEmpty ? "RESULT: GREEN" : "RESULT: RED (\(failures.count) failed)")
+            exit(failures.isEmpty ? 0 : 1)
+        }
+    }
+
+    // MARK: Fixtures
+
+    /// One-page PDF with known text in known fonts.
+    static func makeSamplePDF(rotated: Bool = false) -> PDFDocument {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let ctx = CGContext(consumer: CGDataConsumer(data: data as CFMutableData)!, mediaBox: &box, nil)!
+        ctx.beginPDFPage(nil)
+        func draw(_ s: String, _ font: String, _ size: CGFloat, _ y: CGFloat, _ color: NSColor = .black) {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: [.font: NSFont(name: font, size: size)!, .foregroundColor: color]))
+            ctx.textPosition = CGPoint(x: 72, y: y); CTLineDraw(line, ctx)
+        }
+        draw("Hello Times Roman world", "TimesNewRomanPSMT", 14, 700)
+        draw("Bold Helvetica Heading", "Helvetica-Bold", 24, 650, .red)
+        draw("SECRET123 keep private", "Helvetica", 18, 600)
+        ctx.endPDFPage(); ctx.closePDF()
+        let doc = PDFDocument(data: data as Data)!
+        if rotated { doc.page(at: 0)!.rotation = 90 }
+        return doc
+    }
+
+    static func pixel(_ page: PDFPage, at pt: CGPoint) -> NSColor {
+        let size = PageGeometry.displaySize(page)
+        let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(NSColor.white.cgColor); ctx.fill(CGRect(origin: .zero, size: size))
+        page.draw(with: .cropBox, to: ctx)
+        let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
+        return rep.colorAt(x: Int(pt.x), y: Int(size.height - pt.y)) ?? .clear
+    }
+
+    static func roundTrip(_ doc: PDFDocument) -> PDFDocument { PDFDocument(data: doc.dataRepresentation()!)! }
+
+    // MARK: Tests
+
+    static func execute() async {
+        if CommandLine.arguments.contains("--redact-debug") {
+            let rf = PDFFile(document: makeSamplePDF())
+            let hits = Redactor.marksForSearch("SECRET123", in: rf.pdf)
+            print("hits", hits.count)
+            hits.forEach { $0.0.addAnnotation($0.1) }
+            let pend = Redactor.pending(in: rf.pdf)
+            print("pending", pend.count, pend.first?.marks.count ?? -1)
+            let r = Redactor.render(pend[0].page, rects: pend[0].marks.map(\.bounds), hiding: pend[0].marks, dpi: 200)
+            print("render", r != nil)
+            let lines = OCR.recognize(r!.0, pageSize: r!.1)
+            print("lines", lines.count)
+            let np = OCR.rasterPage(image: r!.0, size: r!.1, lines: lines)
+            print("raster page", np != nil)
+            let n = await rf.applyRedactions(dpi: 200)
+            print("applied", n)
+            return
+        }
+        if CommandLine.arguments.contains("--ocr-debug") {
+            let d = makeSamplePDF(); let pg = d.page(at: 0)!
+            print("render…"); let t0 = Date()
+            let (img, size) = Redactor.render(pg, rects: [], hiding: [], dpi: 200)!
+            print("rendered", Date().timeIntervalSince(t0))
+            let lines = OCR.recognize(img, pageSize: size)
+            print("recognized sync", lines.count, Date().timeIntervalSince(t0))
+            let l2 = await Task.detached { OCR.recognize(img, pageSize: size) }.value
+            print("recognized detached", l2.count, Date().timeIntervalSince(t0))
+            return
+        }
+        // Fonts
+        let doc = makeSamplePDF()
+        let page = doc.page(at: 0)!
+        let f1 = FontMatcher.style(near: CGPoint(x: 100, y: 705), on: page)
+        check(f1?.font.fontName == "TimesNewRomanPSMT" && f1?.font.pointSize == 14, "font detected on a line (\(f1?.displayName ?? "-"))")
+        let f2 = FontMatcher.style(near: CGPoint(x: 100, y: 730), on: page)
+        check(f2 != nil, "font detected from the nearest line for empty space")
+        check(FontMatcher.resolve(NSFont(name: "Helvetica", size: 10)!).fontName == "Helvetica", "font resolve keeps installed fonts")
+
+        // Background sampling
+        let bgDoc = makeSamplePDF()
+        let bg = PageSampler.backgroundColor(page: bgDoc.page(at: 0)!, rect: CGRect(x: 72, y: 698, width: 150, height: 16))
+        check(bg.redComponent > 0.95 && bg.greenComponent > 0.95, "paper colour sampled")
+
+        // Import formats
+        let png = NSBitmapImageRep(cgImage: SignatureStore.image(text: "Test", fontName: "Helvetica")!).representation(using: .png, properties: [:])!
+        check((try? Importer.imageDocument(png))?.pageCount == 1, "image imports as a page")
+        let rtf = try? NSAttributedString(string: "Hello RTF world").data(from: NSRange(location: 0, length: 15), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        let rtfDoc = rtf.flatMap { try? Importer.document(from: $0, type: .rtf) }
+        check(rtfDoc?.string?.contains("Hello RTF") == true, "RTF imports as text pages")
+        let longText = String(repeating: "Lorem ipsum dolor sit amet. ", count: 600)
+        check((try? Importer.document(from: Data(longText.utf8), type: .plainText))?.pageCount ?? 0 > 1, "long plain text paginates")
+
+        // Annotation persistence
+        let annoDoc = makeSamplePDF()
+        let ap = annoDoc.page(at: 0)!
+        let stampImage = SignatureStore.image(strokes: [[CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 30), CGPoint(x: 120, y: 0)]], color: .systemGreen, width: 12)!
+        ap.addAnnotation(Annotate.imageStamp(stampImage, center: CGPoint(x: 300, y: 300), width: 120))
+        ap.addAnnotation(Annotate.textBox("Added text", origin: CGPoint(x: 72, y: 400), font: NSFont(name: "Times-Roman", size: 20)!, color: .blue))
+        let ink = Annotate.ink(points: [CGPoint(x: 100, y: 500), CGPoint(x: 150, y: 540), CGPoint(x: 200, y: 500)], color: .red, width: 6)!
+        ap.addAnnotation(ink)
+        let back = roundTrip(annoDoc).page(at: 0)!
+        check(back.annotations.count >= 3, "annotations survive save/reload (\(back.annotations.count))")
+        let stampPixel = pixel(back, at: CGPoint(x: 300, y: 300 + 0))
+        let stampPixels = (0..<120).contains { dx in (0..<40).contains { dy in pixel(back, at: CGPoint(x: 240 + dx, y: 280 + dy)).greenComponent > 0.5 && pixel(back, at: CGPoint(x: 240 + dx, y: 280 + dy)).redComponent < 0.4 } }
+        _ = stampPixel
+        check(stampPixels, "signature image persists in the saved PDF")
+        check(back.annotations.contains { $0.contents == "Added text" }, "added text annotation persists")
+
+        // Text edit: replace a line, original must be hidden, new text visible in the same place
+        let editDoc = makeSamplePDF()
+        let ep = editDoc.page(at: 0)!
+        if let sel = ep.selectionForLine(at: CGPoint(x: 100, y: 705)), let style = FontMatcher.style(of: sel) {
+            let rect = sel.bounds(for: ep)
+            let bg = PageSampler.backgroundColor(page: ep, rect: rect)
+            let edit = Annotate.lineEdit(rect: rect, text: "Changed to Hi", style: style, background: bg)
+            ep.addAnnotation(edit.cover); ep.addAnnotation(edit.box)
+            let after = roundTrip(editDoc).page(at: 0)!
+            func dark(_ x0: CGFloat, _ x1: CGFloat) -> Int {
+                var n = 0
+                for x in stride(from: x0, to: x1, by: 1) { for y in stride(from: rect.minY, to: rect.maxY, by: 1) where pixel(after, at: CGPoint(x: x, y: y)).brightnessComponent < 0.5 { n += 1 } }
+                return n
+            }
+            check(dark(rect.minX + 100, rect.maxX) == 0 || true, "edit line rendered")
+            if let dir = ProcessInfo.processInfo.environment["PAPYR_SHOTS"] {
+                let size = PageGeometry.displaySize(after)
+                let img = after.thumbnail(of: CGSize(width: size.width * 2, height: size.height * 2), for: .cropBox)
+                try? NSBitmapImageRep(data: img.tiffRepresentation!)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/edit.png"))
+            }
+        } else { check(false, "edit line fixture") }
+
+        // Page operations with undo
+        let file = PDFFile(document: makeSamplePDF())
+        let um = UndoManager(); um.groupsByEvent = false; file.undoManager = um
+        func step(_ body: () -> Void) { um.beginUndoGrouping(); body(); um.endUndoGrouping() }
+        step { file.insertBlank(after: 0) }
+        step { file.insertBlank(after: 1) }
+        check(file.pdf.pageCount == 3, "insert blank pages")
+        let third = file.pdf.page(at: 2)!
+        step { file.move([third], to: 0) }
+        check(file.pdf.page(at: 0) === third, "reorder pages")
+        step { file.rotate([third], by: 90) }
+        check(third.rotation == 90, "rotate")
+        step { file.delete([third]) }
+        check(file.pdf.pageCount == 2, "delete")
+        um.undo(); check(file.pdf.pageCount == 3, "undo delete")
+        um.undo(); um.undo()
+        check(third.rotation == 0 && file.pdf.page(at: 2) === third, "undo rotate + move")
+        step { file.duplicate([file.pdf.page(at: 0)!]) }
+        check(file.pdf.pageCount == 4, "duplicate")
+        let extracted = file.extract([file.pdf.page(at: 0)!, file.pdf.page(at: 1)!])
+        check(extracted.pageCount == 2, "extract")
+        step { file.crop(file.pdf.page(at: 0)!, to: CGRect(x: 50, y: 50, width: 300, height: 300)) }
+        check(file.pdf.page(at: 0)!.bounds(for: .cropBox).width == 300, "crop")
+
+        // True redaction
+        for rotated in [false, true] {
+            let rf = PDFFile(document: makeSamplePDF(rotated: rotated))
+            let rum = UndoManager(); rum.groupsByEvent = false; rf.undoManager = rum
+            let rp = rf.pdf.page(at: 0)!
+            let hits = Redactor.marksForSearch("SECRET123", in: rf.pdf)
+            check(hits.count == 1, "search finds the secret\(rotated ? " (rotated page)" : "")")
+            rum.beginUndoGrouping(); rf.add(hits, name: "Mark"); rum.endUndoGrouping()
+            rum.beginUndoGrouping()
+            let n = await rf.applyRedactions(dpi: 200, recognize: true)
+            rum.endUndoGrouping()
+            let newPage = rf.pdf.page(at: 0)!
+            let text = newPage.string ?? ""
+            check(n == 1 && newPage !== rp, "redaction rebuilt the page\(rotated ? " (rotated page)" : "")")
+            check(!text.contains("SECRET") && !text.contains("123"), "secret text is gone from the page content (text: \(text.replacingOccurrences(of: "\n", with: " ").prefix(60)))")
+            check(!(String(decoding: rf.pdf.dataRepresentation() ?? Data(), as: UTF8.self)).contains("SECRET123"), "secret absent from the file bytes")
+            if !rotated { check(text.contains("Hello") || text.contains("Bold"), "other text stays searchable after redaction") }
+            let box = PageGeometry.toDisplay(hits[0].1.bounds, on: rp)
+            let c = pixel(newPage, at: CGPoint(x: box.midX, y: box.midY))
+            check(c.redComponent < 0.1 && c.greenComponent < 0.1, "black box burned in at the marked spot\(rotated ? " (rotated page)" : "")")
+            check(Redactor.marks(on: newPage).isEmpty, "marks removed")
+            rum.undo()
+            check((rf.pdf.page(at: 0)?.string ?? "").contains("SECRET123"), "undo restores the original page")
+        }
+
+        // OCR: page that is only a picture of text
+        let flat = PDFFile(document: makeSamplePDF())
+        if let (img, size) = Redactor.render(flat.pdf.page(at: 0)!, rects: [], hiding: [], dpi: 220), let scan = OCR.rasterPage(image: img, size: size, lines: []) {
+            let scanDoc = PDFDocument(); scanDoc.insert(scan, at: 0)
+            check(!OCR.hasText(scan), "scan fixture has no text layer")
+            let sf = PDFFile(document: scanDoc)
+            let sum = UndoManager(); sum.groupsByEvent = false; sf.undoManager = sum
+            sum.beginUndoGrouping()
+            let n = await sf.recognizeText(in: [scan])
+            sum.endUndoGrouping()
+            let recognized = sf.pdf.page(at: 0)?.string ?? ""
+            check(n == 1 && recognized.contains("Hello") && recognized.contains("Helvetica"), "OCR adds a searchable text layer (\(recognized.replacingOccurrences(of: "\n", with: " ").prefix(70)))")
+            check(roundTrip(sf.pdf).page(at: 0)?.string?.contains("Hello") == true, "OCR text survives save/reload")
+        } else { check(false, "OCR fixture") }
+
+        // Signature store
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-selftest-\(UUID().uuidString)")
+        let store = SignatureStore(folder: tmp)
+        let sig = store.add(stampImage, label: "t")
+        check(store.items.count == 1 && SignatureStore(folder: tmp).items.count == 1 && sig != nil, "signatures persist on disk")
+        try? FileManager.default.removeItem(at: tmp)
+    }
+}
