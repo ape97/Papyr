@@ -1,0 +1,398 @@
+# End-to-end test of papyr-mcp over stdio JSON-RPC. Run via scripts/test-mcp.sh (python3 -I).
+# Usage: mcp_driver.py <binary> <work dir> [corpus dir]. Prints ok/FAIL lines and RESULT: GREEN/RED.
+import base64, glob, json, os, select, struct, subprocess, sys, time, uuid, zlib
+
+BIN, WORK = sys.argv[1], sys.argv[2]
+CORPUS = sys.argv[3] if len(sys.argv) > 3 else ""
+fails = 0
+checks = 0
+
+
+def check(cond, name, detail=""):
+    global fails, checks
+    checks += 1
+    if cond:
+        print("ok   " + name)
+    else:
+        fails += 1
+        print("FAIL " + name + (" -- " + str(detail)[:300] if detail else ""))
+
+
+class Client:
+    def __init__(self, env=None):
+        self.err = open(os.path.join(WORK, "stderr.log"), "ab")
+        self.p = subprocess.Popen([BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, env=env)
+        self.next = 1
+        self.buf = b""
+
+    def send_raw(self, line):
+        self.p.stdin.write(line.encode() + b"\n")
+        self.p.stdin.flush()
+
+    def read(self, timeout=300):
+        end = time.time() + timeout
+        while b"\n" not in self.buf:
+            left = end - time.time()
+            if left <= 0:
+                raise TimeoutError("no response")
+            r, _, _ = select.select([self.p.stdout], [], [], left)
+            if r:
+                chunk = os.read(self.p.stdout.fileno(), 1 << 20)
+                if not chunk:
+                    raise EOFError("server closed stdout")
+                self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        return json.loads(line)  # every stdout line must be JSON
+
+    def request(self, method, params=None):
+        i = self.next
+        self.next += 1
+        msg = {"jsonrpc": "2.0", "id": i, "method": method}
+        if params is not None:
+            msg["params"] = params
+        self.send_raw(json.dumps(msg))
+        r = self.read()
+        assert r.get("id") == i, "response id mismatch"
+        return r
+
+    def call(self, _tool, **args):
+        r = self.request("tools/call", {"name": _tool, "arguments": args})
+        if "error" in r:
+            return {"_rpc_error": r["error"]}, True, []
+        res = r["result"]
+        text = res["content"][0]["text"]
+        images = [c for c in res["content"] if c["type"] == "image"]
+        if res.get("isError"):
+            return {"_error": text}, True, images
+        return json.loads(text), False, images
+
+    def close(self):
+        self.p.stdin.close()
+        code = self.p.wait(timeout=30)
+        self.err.close()
+        return code
+
+
+def W(name):
+    return os.path.join(WORK, name)
+
+
+def png(w, h, rgb=(200, 30, 30)):
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+def form_pdf(path):
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 10 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Annots [4 0 R 5 0 R 10 0 R] /Contents 7 0 R /Resources << /Font << /F1 6 0 R >> >> >>",
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (full_name) /Rect [100 700 300 720] /P 3 0 R /DA (/Helv 12 Tf 0 g) /F 4 >>",
+        b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /Rect [100 650 115 665] /P 3 0 R /F 4 /V /Off /AS /Off /AP << /N << /Yes 8 0 R /Off 9 0 R >> >> >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        None,
+        None,
+        None,
+        b"<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (colour) /Opt [(Red) (Green) (Blue)] /V (Red) /Rect [100 600 250 620] /P 3 0 R /DA (/Helv 12 Tf 0 g) /F 4 >>",
+    ]
+    def stream(body, extra=b""):
+        return b"<< /Length %d %s>>\nstream\n" % (len(body), extra) + body + b"\nendstream"
+    objs[6] = stream(b"BT /F1 14 Tf 100 740 Td (Form test page) Tj ET")
+    objs[7] = stream(b"0 g 2 2 11 11 re f", b"/Type /XObject /Subtype /Form /BBox [0 0 15 15] ")
+    objs[8] = stream(b"0 G 0.5 0.5 14 14 re S", b"/Type /XObject /Subtype /Form /BBox [0 0 15 15] ")
+    out = b"%PDF-1.7\n"
+    offs = []
+    for n, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % n + o + b"\nendobj\n"
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+    open(path, "wb").write(out)
+
+
+def text_of(c, path, pages=None, ocr="never", password=None):
+    a = {"path": path, "ocr": ocr}
+    if pages:
+        a["pages"] = pages
+    if password:
+        a["password"] = password
+    r, err, _ = c.call("pdf_get_text", **a)
+    return "" if err else "\n".join(p["text"] for p in r["pages"])
+
+
+def main():
+    sigdir = W("signatures")
+    os.makedirs(sigdir)
+    sid = str(uuid.uuid4()).upper()
+    open(os.path.join(sigdir, sid + ".png"), "wb").write(png(120, 40, (20, 30, 110)))
+    json.dump([{"id": sid, "label": "Test Signature", "added": 0}], open(os.path.join(sigdir, "index.json"), "w"))
+    env = dict(os.environ, PAPYR_SIGNATURES_DIR=sigdir)
+    c = Client(env)
+
+    # --- protocol ---
+    r = c.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+    check(r["result"]["protocolVersion"] == "2025-06-18" and r["result"]["serverInfo"]["name"] == "papyr", "initialize 2025-06-18")
+    c.send_raw(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+    r = c.request("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}})
+    check(r["result"]["protocolVersion"] == "2024-11-05", "older protocol version echoed")
+    check(c.request("ping")["result"] == {}, "ping")
+    tl = c.request("tools/list")["result"]["tools"]
+    names = {t["name"] for t in tl}
+    want = {"pdf_info", "pdf_get_text", "pdf_search", "pdf_render_page", "pdf_ocr", "pages_rotate", "pages_delete", "pages_move",
+            "pages_extract", "pages_crop", "pages_insert", "pages_merge", "pages_split", "annotate_add", "image_add", "signature_list",
+            "signature_add", "text_list_lines", "text_replace", "text_move", "redact", "form_list", "form_fill", "protect", "unprotect",
+            "reduce_size", "convert_to_pdf", "export_images", "metadata_get", "metadata_set", "metadata_strip", "library_search", "compare_pages"}
+    check(want <= names, "tools/list has all %d tools" % len(want), want - names)
+    bad = [t["name"] for t in tl if not t.get("description") or t["inputSchema"].get("type") != "object" or "annotations" not in t
+           or any("description" not in p and "oneOf" not in p for p in t["inputSchema"]["properties"].values())]
+    check(not bad, "every tool has description, object schema, annotations", bad)
+    c.send_raw("this is not json")
+    check(c.read()["error"]["code"] == -32700, "parse error -32700")
+    c.send_raw(json.dumps({"jsonrpc": "2.0", "id": 900, "method": 5}))
+    check(c.read()["error"]["code"] == -32600, "invalid request -32600")
+    c.send_raw(json.dumps([{"jsonrpc": "2.0", "id": 901, "method": "ping"}]))
+    check(c.read()["error"]["code"] == -32600, "batch rejected -32600")
+    check(c.request("no/such")["error"]["code"] == -32601, "unknown method -32601")
+    check(c.request("tools/call", {"name": "no_such_tool", "arguments": {}})["error"]["code"] == -32602, "unknown tool -32602")
+    res = c.request("resources/read", {"uri": "papyr://signatures"})["result"]["contents"][0]["text"]
+    check(json.loads(res)["signatures"][0]["name"] == "Test Signature", "resource papyr://signatures")
+
+    # --- fixtures via convert_to_pdf ---
+    md = W("notes.md")
+    body = "# Report\n\nInvoice 2024 for SECRETWORD customer.\n\n" + "\n\n".join(
+        "Paragraph %d with ordinary words to fill the page and make several pages exist." % i for i in range(160))
+    open(md, "w").write(body)
+    r, err, _ = c.call("convert_to_pdf", path=md)
+    doc = W("notes.pdf")
+    check(not err and r["output"] == doc and r["pages"] >= 3, "convert markdown -> pdf", r)
+    n = r.get("pages", 0)
+    r, err, _ = c.call("convert_to_pdf", path=md)
+    check(err and "already exists" in r["_error"], "overwrite refusal (convert)", r)
+    r, err, _ = c.call("convert_to_pdf", path=md, overwrite=True)
+    check(not err, "overwrite: true replaces", r)
+
+    # --- read tools ---
+    r, err, _ = c.call("pdf_info", path=doc)
+    check(not err and r["pages"] == n and r["encrypted"] is False and r["text_layer"]["verdict"] == "text", "pdf_info", r)
+    t = text_of(c, doc, "1")
+    check("SECRETWORD" in t, "pdf_get_text page 1")
+    r, err, _ = c.call("pdf_search", path=doc, query="secretword")
+    check(not err and r["count"] == 1 and r["matches"][0]["page"] == 1 and len(r["matches"][0]["rect"]) == 4, "pdf_search", r)
+    r, err, _ = c.call("pdf_search", path=doc, query=r"Paragraph 1\d\b", regex=True)
+    check(not err and r["count"] == 10, "pdf_search regex", r.get("count"))
+    r, err, imgs = c.call("pdf_render_page", path=doc, page=1, dpi=72)
+    check(not err and imgs and base64.b64decode(imgs[0]["data"])[:8] == b"\x89PNG\r\n\x1a\n", "pdf_render_page returns PNG")
+    r, err, imgs = c.call("pdf_render_page", path=doc, page=1, dpi=150, crop=[50, 700, 200, 100])
+    check(not err and abs(r["width_px"] - 417) <= 2, "render crop", r)
+    r, err, _ = c.call("text_list_lines", path=doc, page=1)
+    check(not err and r["count"] > 3 and any("Invoice" in l["text"] and l.get("font") for l in r["lines"]), "text_list_lines", r.get("count"))
+    r, err, _ = c.call("compare_pages", path=doc, page=1)
+    check(not err and r["identical"], "compare_pages same page identical", r)
+    r, err, _ = c.call("compare_pages", path=doc, page=1, other_page=2)
+    check(not err and r["score"] > 0, "compare_pages different pages", r)
+    r, err, _ = c.call("library_search", query="papyr", folder=WORK, limit=5)
+    check(not err and "results" in r, "library_search answers", r)
+
+    # --- invalid arguments ---
+    r, err, _ = c.call("pdf_render_page", path=doc, page=999)
+    check(err and "does not exist" in r["_error"], "page out of range -> isError", r)
+    r, err, _ = c.call("pdf_info")
+    check(err and "path" in r["_error"], "missing argument -> isError", r)
+    r, err, _ = c.call("pdf_info", path="relative.pdf")
+    check(err and "absolute" in r["_error"], "relative path -> isError", r)
+    r, err, _ = c.call("pdf_info", path=doc, bogus=1)
+    check(err and "Unknown argument" in r["_error"], "unknown argument -> isError", r)
+    r, err, _ = c.call("annotate_add", path=doc, kind="rectangle", page=1, rect=[10, 10, 50, 50], color="ultraviolet")
+    check(err and "colour" in r["_error"], "bad colour -> isError", r)
+    r, err, _ = c.call("pages_rotate", path=doc, degrees=45)
+    check(err and "90" in r["_error"], "bad degrees -> isError", r)
+    r, err, _ = c.call("pdf_get_text", path=md)
+    check(err and "convert_to_pdf" in r["_error"], "non-PDF input -> isError", r)
+
+    # --- page tools ---
+    r, err, _ = c.call("pages_rotate", path=doc, pages="1", degrees=90, output=W("rot.pdf"))
+    i2, _, _ = c.call("pdf_info", path=W("rot.pdf"))
+    check(not err and i2.get("first_page_boxes", {}).get("rotation") == 90 and i2["rotated_pages"] == 1, "pages_rotate", i2)
+    r, err, _ = c.call("pages_rotate", path=doc, pages="1", degrees=90, output=W("rot.pdf"))
+    check(err and "already exists" in r["_error"], "overwrite refusal (rotate)")
+    r, err, _ = c.call("pages_delete", path=doc, pages="1", output=W("del.pdf"))
+    check(not err and r["pages"] == n - 1 and "SECRETWORD" not in text_of(c, W("del.pdf")), "pages_delete", r)
+    r, err, _ = c.call("pages_delete", path=doc, pages="all", output=W("del2.pdf"))
+    check(err and "at least one" in r["_error"], "cannot delete all pages")
+    last = text_of(c, doc, str(n))
+    r, err, _ = c.call("pages_move", path=doc, pages=[n], before=1, output=W("move.pdf"))
+    check(not err and text_of(c, W("move.pdf"), "1") == last and "SECRETWORD" in text_of(c, W("move.pdf"), "2"), "pages_move", r)
+    r, err, _ = c.call("pages_extract", path=doc, pages="2-3", output=W("ext.pdf"))
+    check(not err and r["pages"] == 2, "pages_extract", r)
+    r, err, _ = c.call("pages_crop", path=doc, pages="1", margins={"top": 50, "left": 30}, output=W("crop.pdf"))
+    i2, _, _ = c.call("pdf_info", path=W("crop.pdf"))
+    check(not err and i2["first_page_boxes"]["crop"][2] < i2["first_page_boxes"]["media"][2] - 29, "pages_crop", i2.get("first_page_boxes"))
+    open(W("red.png"), "wb").write(png(60, 40))
+    r, err, _ = c.call("pages_insert", path=doc, source=W("red.png"), after=1, output=W("ins.pdf"))
+    check(not err and r["pages"] == n + 1, "pages_insert from image", r)
+    r, err, _ = c.call("pages_merge", inputs=[doc, {"path": W("ext.pdf"), "pages": "1"}, W("red.png")], output=W("merged.pdf"))
+    check(not err and r["pages"] == n + 2, "pages_merge", r)
+    r, err, _ = c.call("pages_split", path=doc, every=2, output_dir=WORK)
+    check(not err and r["files"] == (n + 1) // 2 and os.path.exists(W("notes (part 1).pdf")), "pages_split every", r.get("files"))
+    r, err, _ = c.call("pages_split", path=doc, every=2, output_dir=WORK)
+    check(err and "already exists" in r["_error"], "split refuses existing parts")
+    r, err, _ = c.call("export_images", path=doc, pages="1-2", dpi=50, output_dir=W("imgs"))
+    check(not err and r["count"] == 2 and os.path.getsize(r["files"][0]["file"]) > 1000, "export_images", r)
+    r, err, _ = c.call("reduce_size", path=doc, output=W("small.pdf"))
+    check(not err and ("before" in r), "reduce_size answers", r)
+
+    # --- OCR on an image-only page ---
+    r, err, _ = c.call("convert_to_pdf", path=r_files_first(W("imgs")), output=W("scan.pdf"))
+    check(not err and text_of(c, W("scan.pdf")).strip() == "", "image-only fixture has no text", r)
+    r, err, _ = c.call("pdf_ocr", path=W("scan.pdf"))
+    check(not err and r["recognized_pages"] == "1", "pdf_ocr", r)
+    r, err, _ = c.call("pdf_get_text", path=W("scan.pdf"), ocr="auto")
+    check(not err and r["pages"][0]["source"] == "ocr" and "Report" in r["pages"][0]["text"], "get_text ocr auto", r)
+
+    # --- annotations, images, signatures ---
+    kinds = [dict(kind="highlight", match="Invoice"), dict(kind="underline", rect=[72, 600, 100, 12]), dict(kind="strikeout", match="customer"),
+             dict(kind="note", point=[500, 780], text="Check this"), dict(kind="rectangle", rect=[60, 500, 120, 60], fill="#FFEE0080"),
+             dict(kind="ellipse", rect=[200, 500, 80, 60]), dict(kind="line", points=[[60, 480], [300, 480]]),
+             dict(kind="arrow", points=[[60, 460], [300, 440]], color="blue"), dict(kind="ink", points=[[60, 400], [90, 420], [120, 400], [150, 430]]),
+             dict(kind="text_box", rect=[300, 700, 200, 40], text="Approved", font_size=16, color="green")]
+    cur = doc
+    for k, spec in enumerate(kinds):
+        out = W("ann%d.pdf" % k)
+        r, err, _ = c.call("annotate_add", path=cur, page=1, output=out, **spec)
+        check(not err and r["added"] >= 1, "annotate_add " + spec["kind"], r)
+        cur = out if not err else cur
+    i2, _, _ = c.call("pdf_info", path=cur)
+    check(i2.get("annotations", 0) >= len(kinds), "annotations survive save", i2.get("annotations"))
+    r, err, _ = c.call("compare_pages", path=doc, page=1, other_path=cur)
+    check(not err and r["changed_fraction"] > 0.005, "annotations visible in render", r)
+    r, err, _ = c.call("image_add", path=doc, image=W("red.png"), page=1, rect=[400, 100, 120, 120], output=W("img.pdf"))
+    check(not err and abs(r["rect"][3] - 80) < 1, "image_add keeps aspect", r)
+    r, err, _ = c.call("signature_list")
+    check(not err and r["count"] == 1, "signature_list", r)
+    r, err, _ = c.call("signature_add", path=doc, name="test signature", page=1, center=[300, 150], output=W("sig.pdf"))
+    check(not err and r["signature"] == "Test Signature", "signature_add", r)
+    r, err, _ = c.call("signature_add", path=doc, name="nobody", page=1, center=[300, 150], output=W("sig2.pdf"))
+    check(err and "Test Signature" in r["_error"], "signature_add unknown name lists saved ones", r)
+
+    # --- text edit ---
+    r, err, _ = c.call("text_replace", path=doc, page=1, match="2024", text="2025", output=W("rep.pdf"))
+    check(not err and "2025" in r["new_text"] and r["original_removed"] is False and "note" in r, "text_replace match", r)
+    r2, _, _ = c.call("compare_pages", path=doc, page=1, other_path=W("rep.pdf"))
+    check(0 < r2.get("changed_fraction", 0) < 0.02, "text_replace changes only that line", r2)
+    r, err, _ = c.call("text_replace", path=doc, page=1, match="SECRETWORD", text="client", redact_original=True, output=W("rep2.pdf"))
+    t = text_of(c, W("rep2.pdf"), "1")
+    check(not err and "SECRETWORD" not in t and r["original_removed"], "text_replace redact_original removes old text", t[:80])
+    r, err, _ = c.call("text_move", path=doc, page=1, line=2, by=[0, -30], output=W("mv.pdf"))
+    check(not err and r["to"][1] < r["from"][1], "text_move", r)
+    r, err, _ = c.call("text_replace", path=doc, page=1, line=2, match="x", text="y")
+    check(err and "exactly one" in r["_error"], "text_replace ambiguous target -> isError", r)
+
+    # --- redaction ---
+    r, err, _ = c.call("redact", path=doc, query="secretword")
+    red = W("notes (redacted).pdf")
+    check(not err and r["output"] == red and r["pages_affected"] == "1" and r["verified_gone"], "redact by text", r)
+    t = text_of(c, red, ocr="never")
+    raw = open(red, "rb").read()
+    check("SECRETWORD" not in t.upper() and b"SECRETWORD" not in raw and b"secretword" not in raw.lower(), "redacted word gone from text and bytes")
+    check("Invoice" in text_of(c, red, "1"), "rest of the page keeps an OCR text layer")
+    r, err, _ = c.call("redact", path=doc, areas=[{"page": 2, "rect": [0, 0, 595, 421]}], output=W("red2.pdf"))
+    check(not err and r["pages_affected"] == "2", "redact by area", r)
+    r, err, _ = c.call("redact", path=doc, query="nothing-like-this")
+    check(not err and r["output"] is None, "redact without matches writes nothing", r)
+
+    # --- forms ---
+    form = W("form.pdf")
+    form_pdf(form)
+    r, err, _ = c.call("form_list", path=form)
+    f = {x["name"]: x for x in r.get("fields", [])}
+    check(not err and set(f) == {"full_name", "agree", "colour"} and f["agree"]["type"] == "checkbox" and f["colour"]["options"] == ["Red", "Green", "Blue"],
+          "form_list", r)
+    r, err, _ = c.call("form_fill", path=form, values={"full_name": "Ada Lovelace", "agree": True, "colour": "green"}, output=W("filled.pdf"))
+    check(not err and len(r["filled"]) == 3, "form_fill", r)
+    r, err, _ = c.call("form_list", path=W("filled.pdf"))
+    f = {x["name"]: x for x in r.get("fields", [])}
+    check(f.get("full_name", {}).get("value") == "Ada Lovelace" and f["agree"]["value"] is True and f["colour"]["value"] == "Green", "form values persist", f)
+    r, err, _ = c.call("form_fill", path=form, values={"nope": "x"})
+    check(err and "full_name" in r["_error"], "form_fill unknown field lists fields", r)
+    r, err, _ = c.call("form_fill", path=form, values={"colour": "Purple"})
+    check(err and "Options" in r["_error"], "form_fill bad option", r)
+    r, err, _ = c.call("form_fill", path=form, values={"full_name": "Flat Name"}, flatten=True, output=W("flat.pdf"))
+    r2, _, _ = c.call("form_list", path=W("flat.pdf"))
+    check(not err and r2.get("count") == 0 and "Flat Name" in text_of(c, W("flat.pdf")), "form_fill flatten", (r, r2))
+
+    # --- protection ---
+    r, err, _ = c.call("protect", path=doc, user_password="open sesame", owner_password="owner-pw", permissions={"printing": True, "copying": False}, output=W("prot.pdf"))
+    check(not err and r["encryption"] == "AES-256", "protect", r)
+    r, err, _ = c.call("pdf_info", path=W("prot.pdf"))
+    check(not err and r["encrypted"] and r["locked"], "pdf_info reports encrypted + locked", r)
+    r, err, _ = c.call("pdf_get_text", path=W("prot.pdf"))
+    check(err and "password" in r["_error"], "locked file needs password", r)
+    r, err, _ = c.call("pdf_get_text", path=W("prot.pdf"), password="wrong")
+    check(err and "wrong" in r["_error"] and "open sesame" not in r["_error"], "wrong password -> isError, no echo", r)
+    check("SECRETWORD" in text_of(c, W("prot.pdf"), "1", password="open sesame"), "get_text with password")
+    r, err, _ = c.call("pages_rotate", path=W("prot.pdf"), password="open sesame", degrees=180, output=W("prot-rot.pdf"))
+    i2, _, _ = c.call("pdf_info", path=W("prot-rot.pdf"))
+    check(not err and r.get("protected") and i2["locked"], "edits keep protection", (r, i2))
+    r, err, _ = c.call("unprotect", path=W("prot.pdf"), password="open sesame", output=W("unprot.pdf"))
+    i2, _, _ = c.call("pdf_info", path=W("unprot.pdf"))
+    check(not err and i2["encrypted"] is False and i2["pages"] == n, "unprotect", (r, i2))
+    r, err, _ = c.call("protect", path=doc, user_password="pässwort")
+    check(err and "ASCII" in r["_error"], "non-ASCII password rejected", r)
+
+    # --- metadata ---
+    r, err, _ = c.call("metadata_set", path=doc, title="Quarterly", author="A. Writer", keywords=["alpha", "beta"], output=W("meta.pdf"))
+    check(not err and r["metadata"].get("title") == "Quarterly", "metadata_set", r)
+    r, err, _ = c.call("metadata_get", path=W("meta.pdf"))
+    check(not err and r["metadata"].get("author") == "A. Writer" and r["metadata"].get("keywords") == ["alpha", "beta"], "metadata_get", r)
+    r, err, _ = c.call("metadata_strip", path=W("meta.pdf"), output=W("nometa.pdf"))
+    check(not err and "title" in r["removed"] and "title" not in r["remaining"] and "author" not in r["remaining"] and not r["xmp_present"], "metadata_strip", r)
+
+    # --- input untouched ---
+    check(os.path.getsize(doc) > 0 and "SECRETWORD" in text_of(c, doc, "1"), "input file never modified")
+
+    # --- real-world corpus (counts and timings only) ---
+    files = sorted(glob.glob(os.path.join(CORPUS, "*.pdf"))) if CORPUS else []
+    if files:
+        okc, locked, errs, t0 = 0, 0, 0, time.time()
+        worst = 0.0
+        for p in files:
+            s = time.time()
+            r, err, _ = c.call("pdf_info", path=p)
+            if err:
+                errs += 1
+                continue
+            if r.get("locked"):
+                locked += 1
+                continue
+            a, e1, _ = c.call("pdf_get_text", path=p, pages="1", ocr="never", max_chars=2000)
+            b, e2, im = c.call("pdf_render_page", path=p, page=1, dpi=40)
+            d, e3, _ = c.call("text_list_lines", path=p, page=1)
+            if e1 or e2 or e3 or not im:
+                errs += 1
+            else:
+                okc += 1
+            worst = max(worst, time.time() - s)
+        print("corpus: %d files, %d ok, %d locked, %d errors, %.1fs total, slowest %.1fs" % (len(files), okc, locked, errs, time.time() - t0, worst))
+        check(errs == 0, "corpus files readable via MCP", errs)
+
+    code = c.close()
+    check(code == 0, "stdin EOF -> clean exit 0", code)
+    print("%d checks, %d failed" % (checks, fails))
+    print("RESULT: " + ("GREEN" if fails == 0 else "RED"))
+    return 0 if fails == 0 else 1
+
+
+def r_files_first(folder):
+    return sorted(glob.glob(os.path.join(folder, "*.png")))[0]
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as e:  # a crash or protocol violation is a red result, not a traceback only
+        print("FAIL driver: %r" % (e,))
+        print("RESULT: RED")
+        sys.exit(1)

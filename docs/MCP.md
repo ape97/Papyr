@@ -1,0 +1,131 @@
+# Papyr MCP server
+
+`papyr-mcp` is a small command-line program that lets AI agents (Claude Code, Claude Desktop and any other
+[Model Context Protocol](https://modelcontextprotocol.io) client) work with PDFs on your Mac using Papyr's engine:
+read and search text, render pages, OCR scans, rearrange pages, annotate, sign, fill forms, edit text in place,
+redact for real, protect with AES-256, convert other formats to PDF and more. It runs locally, has no network
+access and never opens a window.
+
+## Install
+
+```sh
+scripts/build-mcp.sh            # builds and prints the path of the binary, e.g. /…/Papyr/build/Build/Products/Release/papyr-mcp
+```
+
+Copy the binary anywhere you like (for example `~/.local/bin/papyr-mcp`); it has no other files.
+
+**Claude Code**
+
+```sh
+claude mcp add papyr -- /absolute/path/to/papyr-mcp
+```
+
+**Claude Desktop** – add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "papyr": { "command": "/absolute/path/to/papyr-mcp" }
+  }
+}
+```
+
+Protocol: stdio, newline-delimited JSON-RPC 2.0, MCP `2025-06-18` (older clients get their own version echoed).
+Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read` (`papyr://signatures`).
+
+## Conventions
+
+- `path` is an absolute path (or `~/…`). Every tool that opens a PDF takes an optional `password`.
+- Pages are numbered from 1. `pages` takes a range string (`"1-3,5,8-"`, `"all"`) or an array (`[1, 4]`); default all.
+- Coordinates are PDF points in page space: origin at the bottom-left of the unrotated page, as reported by
+  `pdf_info`, `pdf_search` and `text_list_lines`. A rect is `[x, y, width, height]`, a point `[x, y]`.
+- Colours: `#RRGGBB`, `#RRGGBBAA` (alpha = opacity) or `black, white, red, green, blue, yellow, orange, purple, gray`.
+- **Writing tools** take `output` and `overwrite`. Default output is a new file beside the input,
+  `<name> (edited).pdf` (some tools use a more telling suffix, e.g. `(redacted)`, `(protected)`). An existing file
+  is never replaced unless `overwrite: true`. They return `{output, pages, bytes}` plus tool-specific fields.
+- Results are compact JSON in a text block (also sent as `structuredContent`); renders add a PNG image block.
+- Mistakes (wrong page, bad colour, unknown field, wrong password …) come back as `isError: true` with a message
+  that says what is wrong and which values are valid.
+
+## Tools
+
+### Reading
+
+| Tool | Arguments | Example |
+|---|---|---|
+| `pdf_info` | path, password | `{"path": "~/Docs/a.pdf"}` → pages, sizes, version, metadata, encryption/permissions, text layer (sampled), form fields, annotations, outline. Locked files report `locked: true` without a password. |
+| `pdf_get_text` | path, password, pages, ocr (`auto`/`never`/`force`), max_chars | `{"path": "/x.pdf", "pages": "1-2", "ocr": "auto"}` |
+| `pdf_search` | path, password, query, regex, case_sensitive, pages, limit | `{"path": "/x.pdf", "query": "IBAN\\s*[A-Z]{2}\\d+", "regex": true}` → matches with page, rect, context |
+| `pdf_render_page` | path, password, page, dpi (36–300), crop | `{"path": "/x.pdf", "page": 1, "dpi": 110}` → PNG |
+| `text_list_lines` | path, password, page | `{"path": "/x.pdf", "page": 2}` → lines with rect, font, size, colour |
+| `compare_pages` | path, password, page, other_path, other_password, other_page, dpi, diff_image | `{"path": "/a.pdf", "page": 1, "other_path": "/b.pdf", "diff_image": true}` → score, changed_fraction |
+| `form_list` | path, password | `{"path": "/form.pdf"}` → name, type, value, options |
+| `metadata_get` | path, password | `{"path": "/x.pdf"}` |
+| `signature_list` | – | `{}` → names of signatures saved in Papyr |
+| `library_search` | query, folder, limit | `{"query": "invoice 2024", "folder": "~/Documents"}` (Spotlight) |
+
+### Pages and files
+
+| Tool | Arguments | Example |
+|---|---|---|
+| `pages_rotate` | pages, degrees (±90/180/270) | `{"path": "/x.pdf", "pages": "2", "degrees": 90}` |
+| `pages_delete` | pages | `{"path": "/x.pdf", "pages": "3-4"}` |
+| `pages_move` | pages, before | `{"path": "/x.pdf", "pages": [5], "before": 1}` (page 5 becomes page 1) |
+| `pages_extract` | pages | `{"path": "/x.pdf", "pages": "1-3", "output": "/out.pdf"}` |
+| `pages_crop` | pages, rect or margins | `{"path": "/x.pdf", "margins": {"top": 36, "bottom": 36}}` |
+| `pages_insert` | source, source_password, source_pages, after | `{"path": "/x.pdf", "source": "/scan.jpg", "after": 0}` |
+| `pages_merge` | inputs (paths or `{path, password, pages}`), output, overwrite | `{"inputs": ["/a.pdf", {"path": "/b.pdf", "pages": "1"}, "/c.docx"]}` |
+| `pages_split` | every or ranges, output_dir, overwrite | `{"path": "/x.pdf", "ranges": ["1-3", "4-"]}` → `x (part 1).pdf`, … |
+| `convert_to_pdf` | path, output, overwrite | `{"path": "/notes.md"}` → `notes.pdf` (images, SVG, Word, ODT, RTF, HTML, Markdown, text, CSV/TSV, EPUB, PostScript, Pages/Numbers/Keynote preview) |
+| `export_images` | pages, format (png/jpeg), dpi, output_dir | `{"path": "/x.pdf", "pages": "1", "format": "jpeg", "dpi": 200}` |
+| `reduce_size` | – | `{"path": "/big.pdf"}` → `output: null` if it would not get smaller |
+| `pdf_ocr` | pages, force | `{"path": "/scan.pdf"}` → searchable copy (invisible text layer) |
+
+### Editing
+
+| Tool | Arguments | Example |
+|---|---|---|
+| `annotate_add` | kind (`text_box, highlight, underline, strikeout, note, rectangle, ellipse, line, arrow, ink`), page, rect, point, points, match, text, color, fill, width, font_size, font | `{"path": "/x.pdf", "kind": "highlight", "page": 1, "match": "total due"}` |
+| `image_add` | image, page, rect or center + width | `{"path": "/x.pdf", "image": "/logo.png", "page": 1, "rect": [400, 750, 150, 60]}` |
+| `signature_add` | name, page, rect or center + width | `{"path": "/x.pdf", "name": "Signature", "page": 3, "center": [420, 120]}` |
+| `text_replace` | page, line / match / point, text, scope, redact_original | `{"path": "/x.pdf", "page": 1, "match": "2024", "text": "2025"}` |
+| `text_move` | page, line / match / point, to or by, redact_original | `{"path": "/x.pdf", "page": 1, "line": 4, "by": [0, -20]}` |
+| `redact` | query, regex, case_sensitive, pages, areas `[{page, rect}]`, dpi | `{"path": "/x.pdf", "query": "Jane Doe"}` |
+| `form_fill` | values, flatten | `{"path": "/f.pdf", "values": {"name": "Ada", "agree": true, "country": "France"}}` |
+| `protect` | user_password, owner_password, permissions | `{"path": "/x.pdf", "user_password": "…", "permissions": {"printing": true, "copying": false}}` |
+| `unprotect` | password | `{"path": "/x.pdf", "password": "…"}` |
+| `metadata_set` | title, author, subject, keywords, creator, producer | `{"path": "/x.pdf", "title": "Q3 report"}` |
+| `metadata_strip` | – | `{"path": "/x.pdf"}` → removes info dictionary, XMP and annotation author names |
+
+## Safety model
+
+- **Inputs are never modified.** Files are read into memory; results go to a new file. Replacing an existing file
+  needs `overwrite: true`; writes are atomic and every result is re-opened and checked before it is reported.
+- **Protected inputs stay protected.** Editing a password-protected PDF writes the result with the same password
+  (AES-256). Only `unprotect` writes an unencrypted copy.
+- **Passwords** are only taken from arguments; they are never logged, echoed in results or error messages.
+- **Redaction is real.** `redact` (and `redact_original: true`) rebuilds affected pages as images with the boxes
+  burned in plus an OCR text layer for the remaining text; the covered content no longer exists in the file. It
+  also clears document metadata. `text_replace`/`text_move` alone only *cover* the old text – it stays extractable,
+  and the result says so.
+- **No author leaks.** Annotations are written without the macOS account name.
+- **Local only.** No network access; Pages/Numbers/Keynote files are converted from their embedded preview, the
+  apps are never launched. Nothing but protocol is written to stdout; diagnostics go to stderr.
+- One request at a time, in order. Closing stdin ends the server cleanly.
+
+## Limits
+
+- Signatures are visual (image stamps), not cryptographic certificates.
+- Redacted and flattened pages lose links and form fields on those pages; redacted pages become images (larger files).
+- `text_replace` works line by line; PDFKit sometimes joins text at the same height across columns into one line
+  (`text_list_lines`), pick the piece with `match` or `point`. Fonts that are not installed are replaced by the
+  embedded face or the closest installed look-alike.
+- OCR uses macOS Vision with the system languages plus English.
+- `reduce_size` mainly shrinks image-heavy files.
+- Renders are capped at 300 dpi and about 16 megapixels.
+- `library_search` only finds PDFs Spotlight has indexed.
+
+## Testing
+
+`scripts/test-mcp.sh` builds the tool, drives it over stdio with generated fixtures (and `build/corpus/*.pdf`
+when present) and prints `RESULT: GREEN` or `RED`. `scripts/check.sh` runs it as part of the full gate.
