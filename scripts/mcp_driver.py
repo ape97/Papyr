@@ -168,7 +168,7 @@ def main():
     names = {t["name"] for t in tl}
     want = {"pdf_info", "pdf_get_text", "pdf_search", "pdf_render_page", "pdf_ocr", "pages_rotate", "pages_delete", "pages_move",
             "pages_extract", "pages_crop", "pages_insert", "pages_merge", "pages_split", "annotate_add", "image_add", "signature_list",
-            "signature_add", "text_list_lines", "text_replace", "text_move", "redact", "form_list", "form_fill", "protect", "unprotect",
+            "signature_add", "text_list_lines", "text_replace", "text_move", "region_move", "redact", "form_list", "form_fill", "protect", "unprotect",
             "reduce_size", "convert_to_pdf", "export_images", "metadata_get", "metadata_set", "metadata_strip", "library_search", "compare_pages"}
     check(want <= names, "tools/list has all %d tools" % len(want), want - names)
     bad = [t["name"] for t in tl if not t.get("description") or t["inputSchema"].get("type") != "object" or "annotations" not in t
@@ -312,6 +312,23 @@ def main():
     check(not err and "SECRETWORD" not in t and r["original_removed"], "text_replace redact_original removes old text", t[:80])
     r, err, _ = c.call("text_move", path=doc, page=1, line=2, by=[0, -30], output=W("mv.pdf"))
     check(not err and r["to"][1] < r["from"][1], "text_move", r)
+    # --- region move (picture stamp from image_add + page text) ---
+    r, err, _ = c.call("region_move", path=W("img.pdf"), page=1, rect=[390, 90, 140, 140], dx=0, dy=400, output=W("rm.pdf"))
+    check(not err and r["output"] == W("rm.pdf") and r["rect"][1] == 490 and r["original_removed"] is False and "note" in r, "region_move", r)
+    r2, _, _ = c.call("compare_pages", path=W("img.pdf"), page=1, other_path=W("rm.pdf"))
+    check(0.005 < r2.get("changed_fraction", 0) < 0.2, "region_move changes the page (picture moved)", r2)
+    ln = c.call("text_list_lines", path=doc, page=1)[0]["lines"][0]
+    lr = [ln["rect"][0] - 4, ln["rect"][1] - 4, ln["rect"][2] + 8, ln["rect"][3] + 8]
+    r, err, _ = c.call("region_move", path=doc, page=1, rect=lr, dx=0, dy=-120)
+    check(not err and r["output"] == W("notes (edited).pdf") and ln["text"].strip() in text_of(c, r["output"], "1"), "region_move default output, original text stays in the file", r)
+    r, err, _ = c.call("region_move", path=doc, page=1, rect=lr, dx=0, dy=-120)
+    check(err and "already exists" in r["_error"], "region_move overwrite refusal", r)
+    r, err, _ = c.call("region_move", path=W("img.pdf"), page=1, rect=[390, 90, 140, 140], dx=0, dy=0, output=W("rm0.pdf"))
+    check(err and "nothing to move" in r["_error"] and not os.path.exists(W("rm0.pdf")), "region_move dx=dy=0 -> isError, nothing written", r)
+    r, err, _ = c.call("region_move", path=W("img.pdf"), page=1, rect=[300, 300, 3, 3], dx=10, dy=0, output=W("rm2.pdf"))
+    check(err and "at least" in r["_error"], "region_move tiny area -> isError", r)
+    r, err, _ = c.call("region_move", path=W("img.pdf"), page=1, rect=[4, 4, 40, 30], dx=10, dy=0, output=W("rm3.pdf"))
+    check(not err and r["output"] is None and not os.path.exists(W("rm3.pdf")), "region_move plain paper writes nothing", r)
     r, err, _ = c.call("text_replace", path=doc, page=1, line=2, match="x", text="y")
     check(err and "exactly one" in r["_error"], "text_replace ambiguous target -> isError", r)
 

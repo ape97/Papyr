@@ -2,7 +2,7 @@ import AppKit
 import PDFKit
 
 enum EditTools {
-    static var all: [MCPTool] { [annotate, image, textReplace, textMove, redact] }
+    static var all: [MCPTool] { [annotate, image, textReplace, textMove, regionMove, redact] }
 
     static let kinds = ["text_box", "highlight", "underline", "strikeout", "note", "rectangle", "ellipse", "line", "arrow", "ink"]
 
@@ -206,6 +206,50 @@ enum EditTools {
             r["original_removed"] = true
         } else { r["original_removed"] = false }
         return ToolResult(data: try Files.write(src, a).merging(r) { $1 })
+    }
+
+    // MARK: region_move
+
+    static let regionMove = MCPTool(
+        name: "region_move", title: "Move an area of a page",
+        description: """
+            Moves everything shown inside 'rect' (text, pictures, graphics) by [dx, dy]: the area becomes a picture stamp (4 px per point) \
+            at the new place and the old place is covered with the sampled paper colour (one colour: an approximation on photos or \
+            patterns). Pending redaction marks inside the area are burned into the picture. Honest limit: the original content stays \
+            in the file under the patch (extractable); use redact if it must be gone. A plain-paper area writes nothing. 'rect', 'dx' and \
+            'dy' are in unrotated page space (PDF user space, origin bottom-left): positive dx moves right, positive dy moves up, also \
+            on rotated pages.
+            """,
+        properties: S.writing.merging([
+            "page": S.page, "rect": S.rect,
+            "dx": S.number("Horizontal offset in points (positive: right).", min: -1e9, max: 1e9),
+            "dy": S.number("Vertical offset in points (positive: up).", min: -1e9, max: 1e9),
+        ]), required: ["path", "page", "rect", "dx", "dy"], readOnly: false
+    ) { a in
+        let src = try Files.open(a)
+        let page = src.doc.page(at: try a.page(count: src.doc.pageCount))!
+        guard let rect = try a.rect("rect") else { throw ToolError("'rect' is required: [x, y, width, height] in page space.") }
+        guard let dx = try a.number("dx"), let dy = try a.number("dy") else { throw ToolError("'dx' and 'dy' are required (points).") }
+        guard abs(dx) <= 1e9, abs(dy) <= 1e9 else { throw ToolError("'dx'/'dy' are beyond +-1e9.") }
+        guard dx != 0 || dy != 0 else { throw ToolError("dx and dy are both 0: nothing to move.") }
+        switch RegionMove.make(page: page, rect: rect) {
+        case .tooSmall:
+            throw ToolError("'rect' must overlap the page by at least \(Int(RegionMove.minSide)) x \(Int(RegionMove.minSide)) points (page box \(Geometry.json(page.bounds(for: .cropBox)))).")
+        case .empty:
+            return ToolResult(data: ["output": NSNull(), "note": "Nothing to move: the area is plain paper; nothing was written."])
+        case .ready(let cover, let stamp):
+            let from = stamp.bounds
+            stamp.bounds = from.offsetBy(dx: dx, dy: dy)
+            page.addAnnotation(cover)
+            page.addAnnotation(stamp)
+            var r = try Files.write(src, a)
+            r["from"] = Geometry.json(from)
+            r["rect"] = Geometry.json(stamp.bounds)
+            r["original_removed"] = false
+            r["note"] = "The old content is covered but still inside the file (extractable). Use redact if it must be gone."
+            if !stamp.bounds.intersects(page.bounds(for: .cropBox)) { r["warning"] = "The moved area lies outside the visible page." }
+            return ToolResult(data: r)
+        }
     }
 
     // MARK: redact

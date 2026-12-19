@@ -5,7 +5,7 @@ import PDFKit
 enum PageSampler {
     /// Most common colour just outside `rect` – the paper colour behind a piece of text.
     static func backgroundColor(page: PDFPage, rect: CGRect) -> NSColor {
-        let scale: CGFloat = 2
+        let scale = sampleScale(for: rect)
         guard let r = raster(page: page, rect: rect.insetBy(dx: -3, dy: -3), scale: scale) else { return .white }
         let w = r.w, h = r.h, data = r.data
         var buckets: [Int: (n: Int, r: Int, g: Int, b: Int)] = [:]
@@ -23,6 +23,12 @@ enum PageSampler {
         guard let top = buckets.values.max(by: { $0.n < $1.n }), top.n > 0 else { return .white }
         return NSColor(srgbRed: CGFloat(top.r / top.n) / 255, green: CGFloat(top.g / top.n) / 255,
                        blue: CGFloat(top.b / top.n) / 255, alpha: 1)
+    }
+
+    /// 2 px/pt, lower for big areas so the raster's long side stays <= `maxSide` (huge crop boxes would need gigabytes).
+    static let maxSide: CGFloat = 2048
+    static func sampleScale(for rect: CGRect) -> CGFloat {
+        min(2, maxSide / max(rect.width + 6, rect.height + 6, 1))
     }
 
     /// sRGB bytes (RGBA, row 0 = top) of a page region in page space, white underneath; rotation-safe.

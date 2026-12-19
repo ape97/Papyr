@@ -10,7 +10,7 @@ enum SelfTestMouse {
     private static let lineRect = CGRect(x: 72, y: 696, width: 330, height: 24)
 
     /// A canvas in an offscreen window with its own workspace and history.
-    @MainActor private struct Rig {
+    @MainActor struct Rig {
         let window: NSWindow, canvas: CanvasView, ws: Workspace, file: PDFFile, page: PDFPage
         var annotations: [PDFAnnotation] { page.annotations }
         var boxes: [PDFAnnotation] { annotations.filter { $0.type == "FreeText" } }

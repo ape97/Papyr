@@ -2,13 +2,14 @@ import SwiftUI
 import PDFKit
 
 enum Tool: String, CaseIterable, Identifiable {
-    case browse, text, markup, draw, shape, sign, image, redact, crop, note
+    case browse, text, region, markup, draw, shape, sign, image, redact, crop, note
     var id: String { rawValue }
 
     var title: LocalizedStringKey {
         switch self {
         case .browse: "Select"
         case .text: "Text"
+        case .region: "Move Area"
         case .markup: "Highlight"
         case .draw: "Draw"
         case .shape: "Shapes"
@@ -24,6 +25,7 @@ enum Tool: String, CaseIterable, Identifiable {
         switch self {
         case .browse: "cursorarrow"
         case .text: "textformat"
+        case .region: "rectangle.dashed"
         case .markup: "highlighter"
         case .draw: "pencil.tip"
         case .shape: "square.on.circle"
@@ -39,6 +41,7 @@ enum Tool: String, CaseIterable, Identifiable {
         switch self {
         case .browse: "v"
         case .text: "t"
+        case .region: "m"
         case .markup: "h"
         case .draw: "d"
         case .shape: "s"

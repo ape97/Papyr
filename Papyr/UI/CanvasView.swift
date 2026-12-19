@@ -113,7 +113,7 @@ final class CanvasView: PDFView {
     override func resetCursorRects() {
         super.resetCursorRects()
         switch workspace?.tool ?? .browse {
-        case .draw, .shape, .redact, .crop: addCursorRect(visibleRect, cursor: .crosshair)
+        case .draw, .shape, .redact, .crop, .region: addCursorRect(visibleRect, cursor: .crosshair)
         case .text: addCursorRect(visibleRect, cursor: .iBeam)
         default: break
         }
@@ -183,6 +183,12 @@ final class CanvasView: PDFView {
                 drag = .rect(start: p, current: p)
             }
         case .shape, .crop:
+            drag = .rect(start: p, current: p)
+        case .region:
+            // A press on the selected area (or its handles) moves/resizes it; anywhere else marks a new area.
+            if let s = selected, s.page === page, s.annotation.bounds.insetBy(dx: -9 / scaleFactor, dy: -9 / scaleFactor).contains(p),
+               beginManipulating(at: p, on: page, onlyMarks: false) { break }
+            select(nil)
             drag = .rect(start: p, current: p)
         case .sign:
             if ws.placingDate { placeDate(at: p, on: page); return }
@@ -265,6 +271,11 @@ final class CanvasView: PDFView {
             copy.bounds = t.bounds
             t.bounds = original
             if copy.bounds != original { file.add(copy, to: page, name: String(localized: "Duplicate Text")); select((copy, page)) }
+        case .move(let s as ImageStampAnnotation, let original, _) where dragCopies && s.image != nil && ws.tool == .region:
+            let copy = ImageStampAnnotation(image: s.image!, bounds: s.bounds)
+            s.bounds = original
+            if copy.bounds != original { file.add(copy, to: page, name: String(localized: "Duplicate")); select((copy, page)) }
+            else { select((s, page)) }
         case .move(let a, let original, _), .resize(let a, let original, _):
             let new = a.bounds
             a.bounds = original
@@ -296,6 +307,15 @@ final class CanvasView: PDFView {
             guard r.width > 20, r.height > 20 else { return }
             file.crop(ws.cropAllPages ? ws.pages : [page], to: r)
             ws.tool = .browse
+        case .region:
+            switch RegionMove.make(page: page, rect: r) {
+            case .tooSmall:                             // a click: pick the area under it
+                if let a = hit(end, on: page), a.type == "Stamp" { select((a, page)) }
+            case .empty: ws.show(String(localized: "Nothing to move here"))
+            case .ready(let cover, let stamp):
+                file.add([(page, cover), (page, stamp)], name: String(localized: "Move Area"))
+                select((stamp, page))                   // the next drag on it moves it
+            }
         default: break
         }
     }
@@ -613,6 +633,10 @@ final class CanvasView: PDFView {
                     context.fill(box)
                     context.setBlendMode(.clear); context.fill(r); context.setBlendMode(.normal)
                     context.setStrokeColor(NSColor.white.cgColor); context.setLineWidth(1.5 * k); context.stroke(r)
+                case .region:
+                    context.setFillColor(NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor); context.fill(r)
+                    context.setStrokeColor(NSColor.controlAccentColor.cgColor); context.setLineWidth(1.5 * k)
+                    context.setLineDash(phase: 0, lengths: [5 * k, 3 * k]); context.stroke(r)
                 default:
                     let a = Annotate.shape(ws.shape, from: s, to: c, color: ws.color, width: ws.lineWidth, fill: shapeFill(ws))
                     a.draw(with: .cropBox, in: context)
@@ -667,6 +691,7 @@ final class InlineEditor: NSTextView {
 
     func configure(frame: NSRect, scale: CGFloat) {
         self.frame = frame
+        minSize = frame.size   // never shrink below the original line: the rest of it must stay covered while typing
         font = NSFont(descriptor: baseFont.fontDescriptor, size: baseFont.pointSize * scale) ?? baseFont
         selectAll(nil)
     }

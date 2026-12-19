@@ -75,6 +75,15 @@ struct ContextBar: View {
                         Text("Click text to pick it, drag to move, double-click to edit; click empty space to add text.").font(.callout).foregroundStyle(.secondary)
                     }
                 }
+            case .region:
+                bar {
+                    Text(ws.hasSelectedAnnotation ? "Drag to move · Option-drag to copy · Delete removes"
+                                                  : "Drag a box around text or pictures, then drag it to move.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Image(systemName: "info.circle").foregroundStyle(.secondary)
+                        .help("The original stays in the file under a patch (copy and search still find it); use Redact to remove it. On coloured backgrounds the patch is one colour.")
+                        .accessibilityLabel("About moving areas")
+                }
             case .markup:
                 bar {
                     Picker("", selection: $ws.markup) { ForEach(MarkupKind.allCases, id: \.self) { Text($0.title).tag($0) } }

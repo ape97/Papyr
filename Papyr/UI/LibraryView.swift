@@ -91,18 +91,18 @@ struct LibraryView: View {
                         Thumb(url: item.url, size: CGSize(width: 30, height: 40))
                         Text(item.name).lineLimit(1)
                     }
-                }.width(min: 180, ideal: 260)
+                }.width(min: 150, ideal: 240)
                 TableColumn("Folder", value: \.folder) { Text($0.folder).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head) }
-                    .width(min: 160, ideal: 300)
+                    .width(min: 100, ideal: 220)
                 TableColumn("Size", value: \.size) { Text(ByteCountFormatter.string(fromByteCount: $0.size, countStyle: .file)).monospacedDigit() }
-                    .width(70)
+                    .width(64)
                 TableColumn("Modified", value: \.modified) { Text($0.modified, format: .dateTime.day().month().year()) }
-                    .width(100)
+                    .width(96)
                 TableColumn("Added", value: \.addedSort) { Text($0.addedSort, format: .dateTime.day().month().year()) }
-                    .width(100)
+                    .width(96)
                 TableColumn("Last Opened", value: \.lastUsedSort) { item in
                     if let d = item.lastUsed { Text(d, format: .dateTime.day().month().year()) } else { Text("–").foregroundStyle(.tertiary) }
-                }.width(100)
+                }.width(96)
             } rows: {
                 ForEach(derived.shown) { item in
                     TableRow(item).itemProvider { DragOut.providerForFile(item.url) }

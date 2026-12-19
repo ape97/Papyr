@@ -90,6 +90,7 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 | `signature_add` | name, page, rect or center + width | `{"path": "/x.pdf", "name": "Signature", "page": 3, "center": [420, 120]}` |
 | `text_replace` | page, line / match / point, text, scope, redact_original | `{"path": "/x.pdf", "page": 1, "match": "2024", "text": "2025"}` |
 | `text_move` | page, line / match / point, to or by, redact_original | `{"path": "/x.pdf", "page": 1, "line": 4, "by": [0, -20]}` |
+| `region_move` | page, rect, dx, dy | `{"path": "/x.pdf", "page": 1, "rect": [300, 400, 150, 120], "dx": 0, "dy": -200}` (text, pictures, graphics; plain paper writes nothing) |
 | `redact` | query, regex, case_sensitive, pages, areas `[{page, rect}]`, dpi | `{"path": "/x.pdf", "query": "Jane Doe"}` |
 | `form_fill` | values, flatten | `{"path": "/f.pdf", "values": {"name": "Ada", "agree": true, "country": "France"}}` |
 | `protect` | user_password, owner_password, permissions | `{"path": "/x.pdf", "user_password": "…", "permissions": {"printing": true, "copying": false}}` |
@@ -113,8 +114,9 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
   burned in plus an OCR text layer for the remaining text; the covered content no longer exists in the file. It
   also removes all document metadata (Info dictionary and XMP, scrubbed at byte level like the app does); the result
   is re-read and `metadata_cleared: true` is only reported when nothing is left, otherwise nothing is written.
-  If the file had an XMP packet the output is rebuilt page by page, which drops the outline. `text_replace`/`text_move` alone only *cover* the old text – it stays extractable,
-  and the result says so.
+  If the file had an XMP packet the output is rebuilt page by page, which drops the outline. `text_replace`/`text_move`/`region_move` alone only *cover* the old content – it stays extractable,
+  and the result says so. `region_move` turns the area into a picture stamp (pending redaction marks burned in) over a
+  one-colour paper patch, an approximation on photos or patterns.
 - **No author leaks.** Annotations are written without the macOS account name.
 - **Local only.** Papyr's code opens no network connections; Pages/Numbers/Keynote files are converted from their
   embedded preview, the apps are never launched. HTML and EPUB are rendered by the macOS system HTML importer;
