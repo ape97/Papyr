@@ -13,6 +13,7 @@ enum SelfTestToolsLive {
         await dismissWhileWorking(check)
         await insertFile(check)
         await saveToFolder(check)
+        await saveErrors(check)
     }
 
     private static func pump(_ ms: Int = 5) { RunLoop.current.run(until: Date().addingTimeInterval(Double(ms) / 1000)) }
@@ -176,6 +177,122 @@ enum SelfTestToolsLive {
         check(s5.error != nil && imgNames() == b && s5.doneFolder == nil, "save images: picture-free page gives a message and writes nothing")
         check(wi.file.pdf.pageCount == 2 && !wi.file.history.canUndo, "save images: document untouched")
         check((try? FileManager.default.contentsOfDirectory(atPath: root.path))?.sorted() == ["img", "out"], "save tools: nothing written outside the chosen folders")
+    }
+
+    // MARK: (d) Split / Extract Images: error and edge paths
+
+    private static func saveErrors(_ check: Check) async {
+        let fm = FileManager.default
+        let root = temp()
+        defer { try? fm.removeItem(at: root) }
+        func list(_ d: URL) -> [String] { ((try? fm.contentsOfDirectory(atPath: d.path)) ?? []).sorted() }
+        func folder(_ n: String) -> URL {
+            let d = root.appendingPathComponent(n)
+            try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+            return d
+        }
+
+        // (1) output folder not writable
+        let ro = folder("ro")
+        let five = Workspace(file: PDFFile(document: SelfTestToolsUI.doc(Array(repeating: a4, count: 5))))
+        try? fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: ro.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ro.path) }
+        let u1 = ToolSheetState()
+        await u1.saveSplit(five, .every(2), base: "Doc", into: ro)
+        check(u1.error?.isEmpty == false && !u1.working && u1.doneFolder == nil && u1.doneText == nil && list(ro).isEmpty,
+              "save errors: split into a read-only folder gives a message, working reset, nothing written (\(u1.error ?? "nil"))")
+        let wRO = Workspace(file: PDFFile(document: SelfTestFixes.imageDoc()))
+        let u2 = ToolSheetState()
+        await u2.saveImages(wRO, pages: nil, into: ro)
+        check(u2.error?.isEmpty == false && !u2.working && u2.doneFolder == nil && list(ro).isEmpty,
+              "save errors: images into a read-only folder give a message, working reset, nothing written (\(u2.error ?? "nil"))")
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ro.path)
+
+        // (2) pending redaction marks: parts leave burned in
+        let redOut = folder("red")
+        let rf = PDFFile(document: SelfTestFixes.textDoc(pages: 3))
+        rf.add(Redactor.marksForSearch("SECRETWORD", in: rf.pdf), name: "Mark")
+        let pendingBefore = Redactor.pending(in: rf.pdf).count
+        let u3 = ToolSheetState()
+        await u3.saveSplit(Workspace(file: rf), .every(2), base: "Red", into: redOut)
+        let outs = list(redOut)
+        let docs = outs.compactMap { PDFDocument(url: redOut.appendingPathComponent($0)) }
+        let leaked = outs.contains { (try? Data(contentsOf: redOut.appendingPathComponent($0)))?.range(of: Data("SECRETWORD".utf8)) != nil }
+            || docs.contains { ($0.string ?? "").contains("SECRETWORD") }
+        check(pendingBefore > 0 && u3.error == nil && outs.count == 2 && docs.count == 2 && !leaked && docs.allSatisfy { Redactor.pending(in: $0).isEmpty },
+              "save errors: split with pending redactions writes parts with the text burned out (\(outs.count) files, leaked \(leaked), error \(u3.error ?? "nil"))")
+        check(Redactor.pending(in: rf.pdf).count == pendingBefore, "save errors: redacted split leaves the open document's marks pending")
+        let rimg = PDFFile(document: SelfTestFixes.imageDoc())
+        rimg.add([(rimg.pdf.page(at: 0)!, Annotate.redactionMark(CGRect(x: 0, y: 0, width: 595, height: 842)))], name: "Mark")
+        let imgOut = folder("redimg")
+        let u4 = ToolSheetState()
+        await u4.saveImages(Workspace(file: rimg), pages: nil, into: imgOut)
+        let redPixel = list(imgOut).contains { n in
+            guard let rep = NSBitmapImageRep(data: (try? Data(contentsOf: imgOut.appendingPathComponent(n))) ?? Data()),
+                  let c = rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return false }
+            return c.redComponent > 0.6 && c.greenComponent < 0.3
+        }
+        check(!redPixel && !u4.working && (u4.error != nil) != (u4.doneFolder != nil),
+              "save errors: images under a pending redaction are burned or refused, never saved as the original (\(list(imgOut).count) files, error \(u4.error ?? "nil"))")
+
+        // (3) locked (user password) document
+        let lockOut = folder("lock")
+        let enc = try? PDFEncryptor.encrypt(SelfTestFixes.textDoc(pages: 2), userPassword: "pw save err", ownerPassword: "owner save err", permissions: .init())
+        if let enc, let locked = PDFDocument(data: enc), locked.isLocked {
+            let wl = Workspace(file: PDFFile(document: locked))
+            let l1 = ToolSheetState(), l2 = ToolSheetState()
+            await l1.saveSplit(wl, .every(1), base: "Lock", into: lockOut)
+            await l2.saveImages(wl, pages: nil, into: lockOut)
+            check(l1.error?.isEmpty == false && !l1.working && l1.doneFolder == nil && l2.error?.isEmpty == false && !l2.working && l2.doneFolder == nil && list(lockOut).isEmpty,
+                  "save errors: locked PDF is refused by split and images, nothing written (\(l1.error ?? "nil") | \(l2.error ?? "nil"))")
+        } else { check(false, "save errors: locked fixture") }
+        // owner-restricted without a user password: restrictions are lifted on open, so it saves like a plain one
+        if let enc2 = try? PDFEncryptor.encrypt(SelfTestFixes.textDoc(pages: 2), userPassword: "", ownerPassword: "owner 2",
+                                                permissions: .init(printing: true, copying: false, modifying: false, annotating: false)),
+           let d2 = PDFDocument(data: enc2) {
+            let ownOut = folder("owner")
+            let o = ToolSheetState()
+            await o.saveSplit(Workspace(file: PDFFile(document: d2)), .every(1), base: "Own", into: ownOut)
+            check(!o.working && o.error == nil && list(ownOut).count == 2,
+                  "save errors: owner-restricted PDF without a user password saves its parts (\(list(ownOut).count) files, error \(o.error ?? "nil"))")
+        } else { check(false, "save errors: owner fixture") }
+
+        // (4) invalid split ranges
+        let badOut = folder("bad")
+        let parsedBad = ["0", "999", "a-b", "", "  ", "5-2"].map { PageScope.parseRange($0, count: 5) }
+        check(parsedBad.allSatisfy { $0 == nil } && PageScope.parseRange("1-", count: 5) == [0, 1, 2, 3, 4],
+              "save errors: ranges 0, 999, a-b, empty, 5-2 are rejected, '1-' means to the end")
+        let cases: [(String, PageTools.SplitMode)] = [("page 999", .ranges([[998]])), ("page -1", .ranges([[-1]])), ("empty list", .ranges([])),
+                                                      ("empty range", .ranges([[]])), ("every 0", .every(0)), ("size 1 byte", .maxBytes(1))]
+        for (label, mode) in cases {
+            let b = ToolSheetState()
+            await b.saveSplit(five, mode, base: "Bad", into: badOut)
+            check(b.error?.isEmpty == false && !b.working && b.doneFolder == nil && list(badOut).isEmpty, "save errors: split \(label) gives a message and writes nothing (\(b.error ?? "nil"))")
+        }
+        let b2 = ToolSheetState()
+        await b2.saveSplit(five, .ranges([[0, 1], [998]]), base: "Bad", into: badOut)
+        check(b2.error != nil && list(badOut).isEmpty, "save errors: one bad range among good ones writes no part at all")
+        let big = Workspace(file: PDFFile(document: SelfTestToolsUI.doc(Array(repeating: a4, count: 300))))
+        let longOut = folder("long")
+        let evens = Array(stride(from: 0, to: 300, by: 2))
+        let text = evens.map { String($0 + 1) }.joined(separator: ",")
+        let l = ToolSheetState()
+        await l.saveSplit(big, .ranges([PageScope.parseRange(text, count: 300) ?? [0]]), base: String(repeating: "B", count: 300), into: longOut)
+        let longNames = list(longOut)
+        check(text.count > 300 && PageScope.parseRange(text, count: 300) == evens && l.error == nil && longNames.count == 1 && longNames[0].utf8.count <= 255
+              && PDFDocument(url: longOut.appendingPathComponent(longNames[0]))?.pageCount == 150,
+              "save errors: 300-character range list and 300-character base name give one file with a clamped name (\(longNames.first?.utf8.count ?? -1) bytes, error \(l.error ?? "nil"))")
+
+        // (5) output folder deleted before Apply
+        let gone = folder("gone")
+        try? fm.removeItem(at: gone)
+        let g1 = ToolSheetState(), g2 = ToolSheetState()
+        await g1.saveSplit(five, .every(2), base: "Gone", into: gone)
+        await g2.saveImages(wRO, pages: nil, into: gone)
+        check(g1.error?.isEmpty == false && !g1.working && g1.doneFolder == nil && g2.error?.isEmpty == false && !g2.working && g2.doneFolder == nil && !fm.fileExists(atPath: gone.path),
+              "save errors: deleted output folder gives a message for split and images, not re-created (\(g1.error ?? "nil"))")
+        check(five.file.pdf.pageCount == 5 && !five.file.history.canUndo && list(root) == ["bad", "lock", "long", "owner", "red", "redimg", "ro"],
+              "save errors: documents untouched, nothing written outside the chosen folders")
     }
 
     private static func temp() -> URL {
