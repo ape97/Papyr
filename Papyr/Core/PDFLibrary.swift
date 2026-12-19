@@ -6,11 +6,25 @@ struct PDFItem: Identifiable, Codable, Hashable {
     var size: Int64
     var modified: Date
     var lastUsed: Date?
+    var added: Date?
 
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
     var folder: String { ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath }
     var lastUsedSort: Date { lastUsed ?? .distantPast }
+    var addedSort: Date { added ?? modified }
+
+    /// Coarse location used by the library's folder list ("Downloads", "iCloud Drive" …).
+    var location: String {
+        let home = NSHomeDirectory() + "/"
+        guard path.hasPrefix(home) else { return "Other volumes" }
+        let parts = path.dropFirst(home.count).split(separator: "/").map(String.init)
+        if parts.count > 1, parts[0] == "Library", parts[1] == "Mobile Documents" {
+            return parts.count > 2 && parts[2] == "com~apple~CloudDocs" ? "iCloud Drive" : "iCloud (apps)"
+        }
+        if parts.count <= 1 { return "Home" }
+        return parts[0]
+    }
     var url: URL { URL(fileURLWithPath: path) }
 }
 
@@ -67,7 +81,8 @@ final class PDFLibrary {
                 path: path,
                 size: (r.value(forAttribute: NSMetadataItemFSSizeKey) as? NSNumber)?.int64Value ?? 0,
                 modified: r.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date ?? .distantPast,
-                lastUsed: r.value(forAttribute: NSMetadataItemLastUsedDateKey) as? Date)
+                lastUsed: r.value(forAttribute: NSMetadataItemLastUsedDateKey) as? Date,
+                added: r.value(forAttribute: "kMDItemDateAdded") as? Date)
         }
         isGathering = false
         items = Array(byPath.values)
@@ -98,6 +113,11 @@ final class PDFLibrary {
         .filter { $0.lastUsed != nil }
         .sorted { $0.lastUsedSort > $1.lastUsedSort }
         .prefix(limit).map { $0 }
+    }
+
+    /// Newest files by the date they arrived on this Mac (downloads, copies, saves).
+    func recentlyAdded(limit: Int = 12) -> [PDFItem] {
+        items.filter { $0.added != nil }.sorted { $0.addedSort > $1.addedSort }.prefix(limit).map { $0 }
     }
 }
 

@@ -7,19 +7,65 @@ struct LibraryView: View {
     @State private var filter = ""
     @State private var sortOrder = [KeyPathComparator(\PDFItem.lastUsedSort, order: .reverse)]
     @State private var selection: Set<PDFItem.ID> = []
+    @State private var scope: Scope = .all
+    @State private var topRow: TopRow = .opened
+
+    enum Scope: Hashable { case all, added, folder(String) }
+    enum TopRow: Hashable { case opened, added }
+
+    private var scoped: [PDFItem] {
+        switch scope {
+        case .all: library.items
+        case .added: library.items.filter { ($0.added ?? .distantPast) > Date().addingTimeInterval(-7 * 86400) }
+        case .folder(let f): library.items.filter { $0.location == f }
+        }
+    }
+
+    private var locations: [(name: String, count: Int)] {
+        Dictionary(grouping: library.items, by: \.location).map { ($0.key, $0.value.count) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
+    }
 
     private var shown: [PDFItem] {
         let q = filter.trimmingCharacters(in: .whitespaces)
-        let base = q.isEmpty ? library.items : library.items.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }
+        let base = q.isEmpty ? scoped : scoped.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }
         return base.sorted(using: sortOrder)
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            content
+        }
+        .searchable(text: $filter, prompt: Text("Filter"))
+        .frame(minWidth: 900, minHeight: 500)
+        .task { library.start() }
+        .navigationTitle(Text("PDF Library"))
+    }
+
+    private var sidebar: some View {
+        List(selection: Binding<Scope?>(get: { scope }, set: { scope = $0 ?? .all })) {
+            Label("All PDFs", systemImage: "doc.on.doc").tag(Scope.all)
+            Label("Added in the Last 7 Days", systemImage: "clock.badge").tag(Scope.added)
+            Section("Folders") {
+                ForEach(locations, id: \.name) { loc in
+                    HStack { Label(loc.name, systemImage: "folder"); Spacer(); Text("\(loc.count)").font(.caption).foregroundStyle(.secondary) }
+                        .tag(Scope.folder(loc.name))
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .frame(width: 210)
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
-            let recent = library.recent()
-            if filter.isEmpty, !recent.isEmpty {
+            let recent = topRow == .opened ? library.recent() : library.recentlyAdded()
+            if filter.isEmpty, scope == .all, !recent.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Recently Opened").font(.headline).padding(.horizontal, 16)
+                    Picker("", selection: $topRow) { Text("Recently Opened").tag(TopRow.opened); Text("Recently Added").tag(TopRow.added) }
+                        .pickerStyle(.segmented).labelsHidden().frame(width: 300).padding(.horizontal, 16)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 14) { ForEach(recent) { RecentCard(item: $0) } }.padding(.horizontal, 16)
                     }
@@ -40,6 +86,8 @@ struct LibraryView: View {
                     .width(70)
                 TableColumn("Modified", value: \.modified) { Text($0.modified, format: .dateTime.day().month().year()) }
                     .width(100)
+                TableColumn("Added", value: \.addedSort) { Text($0.addedSort, format: .dateTime.day().month().year()) }
+                    .width(100)
                 TableColumn("Last Opened", value: \.lastUsedSort) { item in
                     if let d = item.lastUsed { Text(d, format: .dateTime.day().month().year()) } else { Text("–").foregroundStyle(.tertiary) }
                 }.width(100)
@@ -56,10 +104,6 @@ struct LibraryView: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 7)
         }
-        .searchable(text: $filter, prompt: Text("Filter"))
-        .frame(minWidth: 760, minHeight: 480)
-        .task { library.start() }
-        .navigationTitle(Text("PDF Library"))
     }
 
     private func open(_ ids: Set<PDFItem.ID>) {

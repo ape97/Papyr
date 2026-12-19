@@ -108,18 +108,7 @@ final class CanvasView: PDFView {
 
         switch ws.tool {
         case .browse:
-            if let s = selected, s.page === page, Annotate.isResizable(s.annotation) {
-                let reach = 9 / scaleFactor
-                let hs = handles(for: s.annotation)
-                if let i = hs.firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) < reach }) {
-                    drag = .resize(s.annotation, original: s.annotation.bounds, anchor: hs[3 - i])
-                    return
-                }
-            }
-            if let a = hit(p, on: page) {
-                select((a, page))
-                drag = .move(a, original: a.bounds, start: p)
-            } else {
+            if !beginManipulating(at: p, on: page, onlyMarks: false) {
                 select(nil)
                 super.mouseDown(with: event)
             }
@@ -130,7 +119,13 @@ final class CanvasView: PDFView {
             textClick(at: p, on: page)
         case .draw:
             drag = .ink([p])
-        case .shape, .redact, .crop:
+        case .redact:
+            // Existing marks stay movable and resizable like any object; empty space starts a new mark.
+            if !beginManipulating(at: p, on: page, onlyMarks: true) {
+                select(nil)
+                drag = .rect(start: p, current: p)
+            }
+        case .shape, .crop:
             drag = .rect(start: p, current: p)
         case .sign:
             if let item = ws.selectedSignature, let image = SignatureStore.shared.image(for: item) {
@@ -143,6 +138,24 @@ final class CanvasView: PDFView {
             file.add(a, to: page, name: String(localized: "Add Note"))
             beginEditing(note: a, on: page)
         }
+    }
+
+    /// Starts moving/resizing the selected annotation or the one under the pointer. Returns false if there is none.
+    private func beginManipulating(at p: CGPoint, on page: PDFPage, onlyMarks: Bool) -> Bool {
+        if let s = selected, s.page === page, Annotate.isResizable(s.annotation), !onlyMarks || Annotate.isRedactionMark(s.annotation) {
+            let reach = 9 / scaleFactor
+            let hs = handles(for: s.annotation)
+            if let i = hs.firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) < reach }) {
+                drag = .resize(s.annotation, original: s.annotation.bounds, anchor: hs[3 - i])
+                return true
+            }
+        }
+        if let a = hit(p, on: page), !onlyMarks || Annotate.isRedactionMark(a) {
+            select((a, page))
+            drag = .move(a, original: a.bounds, start: p)
+            return true
+        }
+        return false
     }
 
     override func mouseDragged(with event: NSEvent) {
