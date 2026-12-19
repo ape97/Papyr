@@ -123,6 +123,31 @@ def text_of(c, path, pages=None, ocr="never", password=None):
     return "" if err else "\n".join(p["text"] for p in r["pages"])
 
 
+def xmp_pdf(path):
+    """Hand-written one-page PDF with an XMP packet, an Info dictionary and the word XMPWORD."""
+    xmp = b'<?xpacket begin="x"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description dc:title="XMPTITLE"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>'
+    content = b"BT /F1 24 Tf 72 700 Td (XMPWORD) Tj ET"
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        b"<< /Type /Metadata /Subtype /XML /Length %d >>\nstream\n%s\nendstream" % (len(xmp), xmp),
+        b"<< /Title (INFOTITLE) /Author (INFOAUTHOR) >>",
+    ]
+    out = b"%PDF-1.4\n"
+    offs = []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, o)
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offs:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<< /Size %d /Root 1 0 R /Info 6 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+    open(path, "wb").write(out)
+
+
 def main():
     sigdir = W("signatures")
     os.makedirs(sigdir)
@@ -198,7 +223,7 @@ def main():
 
     # --- invalid arguments ---
     r, err, _ = c.call("pdf_render_page", path=doc, page=999)
-    check(err and "does not exist" in r["_error"], "page out of range -> isError", r)
+    check(err and "between 1 and" in r["_error"], "page out of range -> isError", r)
     r, err, _ = c.call("pdf_info")
     check(err and "path" in r["_error"], "missing argument -> isError", r)
     r, err, _ = c.call("pdf_info", path="relative.pdf")
@@ -349,6 +374,72 @@ def main():
     check(not err and r["metadata"].get("author") == "A. Writer" and r["metadata"].get("keywords") == ["alpha", "beta"], "metadata_get", r)
     r, err, _ = c.call("metadata_strip", path=W("meta.pdf"), output=W("nometa.pdf"))
     check(not err and "title" in r["removed"] and "title" not in r["remaining"] and "author" not in r["remaining"] and not r["xmp_present"], "metadata_strip", r)
+
+    # --- robustness: huge numbers, output safety, annotations, XMP ---
+    for bad_args in ({"page": 1e30}, {"page": -1e30}, {"page": 1e300}, {"page": 1.5}):
+        r, err, _ = c.call("pdf_render_page", path=doc, **bad_args)
+        check(err and "between 1 and" in r.get("_error", "") or err and "whole" in r.get("_error", ""), "huge/odd page %r -> isError" % (bad_args,), r)
+    r, err, _ = c.call("pdf_render_page", path=doc, page=1, dpi=1e30)
+    check(err, "huge dpi -> isError", r)
+    r, err, _ = c.call("pdf_get_text", path=doc, pages=[1e30])
+    check(err, "huge page in pages array -> isError", r)
+    r, err, _ = c.call("redact", path=doc, areas=[{"page": 1e30, "rect": [0, 0, 10, 10]}], output=W("never.pdf"))
+    check(err and not os.path.exists(W("never.pdf")), "huge area page -> isError", r)
+    r, err, _ = c.call("annotate_add", path=doc, kind="rectangle", page=1, rect=[0, 0, 1e300, 10], output=W("never.pdf"))
+    check(err and not os.path.exists(W("never.pdf")), "huge rect -> isError", r)
+    check(c.request("ping")["result"] == {}, "server still answers after huge numbers")
+
+    r, err, _ = c.call("pages_rotate", path=doc, degrees=90, output=doc, overwrite=True)
+    check(err and "input" in r["_error"], "output == input refused (overwrite true)", r)
+    link = W("link-to-input.pdf")
+    os.symlink(doc, link)
+    r, err, _ = c.call("pages_rotate", path=doc, degrees=90, output=link, overwrite=True)
+    check(err and "input" in r["_error"], "output symlink to input refused", r)
+    r, err, _ = c.call("pages_rotate", path=link, degrees=90, output=doc, overwrite=True)
+    check(err and "input" in r["_error"], "input via symlink, output real path refused", r)
+    r, err, _ = c.call("pages_rotate", path=doc, degrees=90, output=os.path.join(WORK, ".", "sub", "..", os.path.basename(doc)), overwrite=True)
+    check(err and "input" in r["_error"], "output via relative form refused", r)
+    r, err, _ = c.call("pages_rotate", path=doc, degrees=90, output=doc.upper() if doc != doc.upper() else doc.lower(), overwrite=True)
+    check(err, "output differing only in case refused or missing folder", r)
+    r, err, _ = c.call("pages_merge", inputs=[doc, W("rot.pdf") if os.path.exists(W("rot.pdf")) else doc], output=doc, overwrite=True)
+    check(err and "input" in r["_error"], "merge output == an input refused", r)
+    r, err, _ = c.call("pages_rotate", path=doc, degrees=90, output=W("out.txt"))
+    check(err and ".pdf" in r["_error"], "non-.pdf output refused", r)
+    fifo = W("pipe.pdf")
+    os.mkfifo(fifo)
+    r, err, _ = c.call("pages_rotate", path=doc, degrees=90, output=fifo, overwrite=True)
+    check(err and "regular" in r["_error"], "non-regular output refused", r)
+    dang = W("dangling.pdf")
+    os.symlink(W("nowhere.pdf"), dang)
+    r, err, _ = c.call("pages_rotate", path=doc, degrees=90, output=dang, overwrite=True)
+    check(err and not os.path.exists(W("nowhere.pdf")), "dangling symlink output refused", r)
+    check("SECRETWORD" in text_of(c, doc, "1"), "input intact after refused writes")
+    wr = [t for t in tl if not t["annotations"]["readOnlyHint"]]
+    check(len(wr) >= 20 and all(t["annotations"]["destructiveHint"] is True for t in wr), "writing tools: destructiveHint true", len(wr))
+    check(all(t["annotations"]["destructiveHint"] is False for t in tl if t["annotations"]["readOnlyHint"]), "read-only tools: destructiveHint false")
+
+    xp = W("xmp.pdf")
+    xmp_pdf(xp)
+    r, err, _ = c.call("metadata_get", path=xp)
+    check(not err and r["metadata"]["xmp_present"], "fixture really has XMP", r)
+    r, err, _ = c.call("redact", path=xp, query="XMPWORD", output=W("xmp-red.pdf"))
+    raw = open(W("xmp-red.pdf"), "rb").read() if not err else b"<x:xmpmeta"
+    check(not err and r.get("metadata_cleared") is True and b"<x:xmpmeta" not in raw and b"XMPTITLE" not in raw and b"INFOTITLE" not in raw
+          and b"INFOAUTHOR" not in raw, "redact removes XMP and Info bytes", r)
+    r, err, _ = c.call("metadata_strip", path=xp, output=W("xmp-strip.pdf"))
+    raw = open(W("xmp-strip.pdf"), "rb").read() if not err else b"<x:xmpmeta"
+    check(not err and b"<x:xmpmeta" not in raw and b"XMPTITLE" not in raw and not r["xmp_present"], "metadata_strip removes XMP", r)
+    check(b"<x:xmpmeta" in open(xp, "rb").read(), "XMP input untouched")
+
+    # --- input size limit ---
+    big = W("big.pdf")
+    open(big, "wb").write(open(xp, "rb").read() + b"%" + b"x" * (2 << 20) + b"\n")
+    c2 = Client(dict(os.environ, PAPYR_MCP_MAX_MB="1"))
+    r, err, _ = c2.call("pdf_info", path=big)
+    check(err and "too large" in r["_error"] and "PAPYR_MCP_MAX_MB" in r["_error"], "input over PAPYR_MCP_MAX_MB refused", r)
+    r, err, _ = c2.call("pdf_info", path=xp)
+    check(not err, "small input still fine with a low limit", r)
+    c2.close()
 
     # --- input untouched ---
     check(os.path.getsize(doc) > 0 and "SECRETWORD" in text_of(c, doc, "1"), "input file never modified")

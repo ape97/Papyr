@@ -241,7 +241,9 @@ enum EditTools {
             guard let list = areas as? [Any] else { throw ToolError("'areas' must be an array of {page, rect}.") }
             for (k, item) in list.enumerated() {
                 guard let o = item as? JSON, let p = o["page"] as? NSNumber, let rv = o["rect"] else { throw ToolError("areas[\(k)] must be {page, rect}.") }
-                guard p.intValue >= 1, p.intValue <= src.doc.pageCount else { throw ToolError("areas[\(k)].page \(p.intValue) does not exist (1-\(src.doc.pageCount)).") }
+                guard !isBool(p), p.doubleValue.isFinite, p.doubleValue == p.doubleValue.rounded(), p.doubleValue >= 1, p.doubleValue <= Double(src.doc.pageCount) else {
+                    throw ToolError("areas[\(k)].page must be an integer between 1 and \(src.doc.pageCount).")
+                }
                 marks[p.intValue - 1, default: []].append(try Geometry.rect(rv, name: "areas[\(k)].rect"))
             }
         }
@@ -253,14 +255,13 @@ enum EditTools {
         let dpi = CGFloat(try a.int("dpi", default: 200, min: 100, max: 300)!)
         try Burn.marks(marks.sorted { $0.key < $1.key }.compactMap { k, v in src.doc.page(at: k).map { ($0, v) } }, in: src.doc, dpi: dpi)
         src.doc.documentAttributes = [:]
-        var r = try Files.write(src.doc, to: target, protection: src.protection)
+        var r = try Files.write(src.doc, to: target, protection: src.protection, scrub: true)
         r["matches"] = found
         r["areas"] = marks.values.reduce(0) { $0 + $1.count }
         r["pages_affected"] = PageRange.describe(Array(marks.keys))
         if let q = query, !q.isEmpty, !(try a.bool("regex")) {
             r["verified_gone"] = src.doc.findString(q, withOptions: [.caseInsensitive, .diacriticInsensitive]).isEmpty
         }
-        r["metadata_cleared"] = true
         return ToolResult(data: r)
     }
 }

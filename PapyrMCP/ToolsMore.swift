@@ -293,7 +293,7 @@ enum MetadataTools {
     ) { a in
         let src = try Files.open(a)
         var r = read(src.doc)
-        r["xmp_present"] = hasXMP(try Data(contentsOf: src.url))
+        r["xmp_present"] = hasXMP(try Data(contentsOf: src.url, options: .mappedIfSafe))
         return ToolResult(data: ["metadata": r])
     }
 
@@ -340,24 +340,16 @@ enum MetadataTools {
         let before = read(src.doc)
         src.doc.documentAttributes = [:]
         for i in 0..<src.doc.pageCount { for an in src.doc.page(at: i)?.annotations ?? [] { an.userName = nil; an.modificationDate = nil } }
-        // PDFKit carries the catalog's XMP packet over; a fresh document with the same pages has none.
-        if let d = src.doc.dataRepresentation(), hasXMP(d) {
-            let fresh = PDFDocument()
-            for i in 0..<src.doc.pageCount { if let p = src.doc.page(at: i)?.copy() as? PDFPage { fresh.insert(p, at: fresh.pageCount) } }
-            src.doc = fresh
-        }
         let target = try Files.output(a, source: src.url, suffix: "no metadata")
-        var r = try Files.write(src.doc, to: target, protection: src.protection)
+        var r = try Files.write(src.doc, to: target, protection: src.protection, scrub: true)
         r["removed"] = before.keys.sorted()
         if let back = PDFDocument(url: target) {
             if back.isLocked, let pw = src.protection?.password { back.unlock(withPassword: pw) }
             r["remaining"] = read(back)
         }
-        r["xmp_present"] = hasXMP((try? Data(contentsOf: target)) ?? Data())
+        r["xmp_present"] = hasXMP((try? Data(contentsOf: target, options: .mappedIfSafe)) ?? Data())
         return ToolResult(data: r)
     }
 
-    static func hasXMP(_ data: Data) -> Bool {
-        data.range(of: Data("<x:xmpmeta".utf8)) != nil || data.range(of: Data("/Type /Metadata".utf8)) != nil || data.range(of: Data("/Type/Metadata".utf8)) != nil
-    }
+    static func hasXMP(_ data: Data) -> Bool { Files.hasXMP(data) }
 }

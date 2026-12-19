@@ -24,11 +24,12 @@ struct MCPTool {
         [
             "name": name, "title": title, "description": description,
             "inputSchema": ["type": "object", "properties": properties, "required": required, "additionalProperties": false] as JSON,
-            "annotations": ["title": title, "readOnlyHint": readOnly, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false],
+            "annotations": ["title": title, "readOnlyHint": readOnly, "destructiveHint": !readOnly, "idempotentHint": true, "openWorldHint": false],
         ]
     }
 
     func call(_ arguments: JSON) -> JSON {
+        Files.opened = []
         do {
             let unknown = arguments.keys.filter { properties[$0] == nil }.sorted()
             if !unknown.isEmpty {
@@ -125,12 +126,13 @@ struct Args {
     func number(_ k: String) throws -> Double? {
         guard has(k) else { return nil }
         guard let n = raw[k] as? NSNumber, !isBool(n) else { throw ToolError("'\(k)' must be a number.") }
+        guard n.doubleValue.isFinite, abs(n.doubleValue) <= 1e15 else { throw ToolError("'\(k)' is out of range.") }
         return n.doubleValue
     }
     func int(_ k: String, default d: Int? = nil, min: Int? = nil, max: Int? = nil) throws -> Int? {
         guard let v = try number(k) else { return d }
         guard v == v.rounded() else { throw ToolError("'\(k)' must be a whole number.") }
-        let i = Int(v)
+        let i = Int(v)   // |v| <= 1e15 (checked in number)
         if let min, i < min { throw ToolError("'\(k)' must be at least \(min) (got \(i)).") }
         if let max, i > max { throw ToolError("'\(k)' must be at most \(max) (got \(i)).") }
         return i
@@ -157,9 +159,12 @@ struct Args {
         return try PageRange.parse(raw[k]!, count: count, name: k)
     }
     func page(_ k: String = "page", count: Int) throws -> Int {
-        guard let p = try int(k, min: 1) else { throw ToolError("'\(k)' is required (a page number from 1 to \(count)).") }
-        guard p <= count else { throw ToolError("Page \(p) does not exist: the document has \(count) page\(count == 1 ? "" : "s").") }
-        return p - 1
+        guard has(k) else { throw ToolError("'\(k)' is required (a page number from 1 to \(count)).") }
+        guard let n = raw[k] as? NSNumber, !isBool(n), n.doubleValue.isFinite, n.doubleValue == n.doubleValue.rounded(),
+              n.doubleValue >= 1, n.doubleValue <= Double(count) else {
+            throw ToolError("'\(k)' must be an integer between 1 and \(count): page does not exist, the document has \(count) page\(count == 1 ? "" : "s").")
+        }
+        return n.intValue - 1
     }
 }
 
@@ -171,7 +176,7 @@ enum Geometry {
             throw ToolError("'\(name)' must be an array of numbers.")
         }
         let n = a.map { CGFloat(($0 as! NSNumber).doubleValue) }
-        guard n.allSatisfy(\.isFinite) else { throw ToolError("'\(name)' contains a non-finite number.") }
+        guard n.allSatisfy({ $0.isFinite && abs($0) <= 1e9 }) else { throw ToolError("'\(name)' contains a number that is not finite or beyond +-1e9.") }
         return n
     }
     static func rect(_ v: Any, name: String) throws -> CGRect {
@@ -184,6 +189,9 @@ enum Geometry {
         return try checked(CGRect(x: n[0], y: n[1], width: n[2], height: n[3]), name)
     }
     private static func checked(_ r: CGRect, _ name: String) throws -> CGRect {
+        guard [r.minX, r.minY, r.width, r.height].allSatisfy({ $0.isFinite && abs($0) <= 1e9 }) else {
+            throw ToolError("'\(name)' contains a number that is not finite or beyond +-1e9.")
+        }
         guard r.width > 0, r.height > 0 else { throw ToolError("'\(name)' needs a positive width and height.") }
         return r
     }
@@ -230,6 +238,13 @@ enum PageRange {
     /// Accepts "all", "1-3,5,8-", "-2", "last", arrays of numbers. Returns 0-based indices in the given order, deduplicated.
     static func parse(_ v: Any, count: Int, name: String) throws -> [Int] {
         var out: [Int] = []
+        func add(_ d: Double) throws {
+            guard d.isFinite, d >= 1, d <= Double(count) else {
+                let shown = d.isFinite && abs(d) < 1e15 ? String(Int(d)) : "?"
+                throw ToolError("Page \(shown) in '\(name)' does not exist: the document has \(count) page\(count == 1 ? "" : "s") (valid 1-\(count)).")
+            }
+            try add(Int(d))
+        }
         func add(_ p: Int) throws {
             guard p >= 1, p <= count else {
                 throw ToolError("Page \(p) in '\(name)' does not exist: the document has \(count) page\(count == 1 ? "" : "s") (valid 1-\(count)).")
@@ -241,10 +256,11 @@ enum PageRange {
                 guard let n = x as? NSNumber, !isBool(n), n.doubleValue == n.doubleValue.rounded() else {
                     throw ToolError("'\(name)' must contain whole page numbers.")
                 }
-                try add(n.intValue)
+                try add(n.doubleValue)
             }
         } else if let n = v as? NSNumber, !isBool(n) {
-            try add(n.intValue)
+            guard n.doubleValue == n.doubleValue.rounded() else { throw ToolError("'\(name)' must contain whole page numbers.") }
+            try add(n.doubleValue)
         } else if let s = v as? String {
             let t = s.replacingOccurrences(of: " ", with: "").lowercased()
             if t == "all" || t.isEmpty { return Array(0..<count) }
@@ -299,6 +315,15 @@ struct Source {
 }
 
 enum Files {
+    /// Input files opened by the current tool call (symlinks resolved): an output may never be one of them.
+    static var opened: [URL] = []
+
+    /// Largest input file in bytes: PAPYR_MCP_MAX_MB (default 512 MB).
+    static let maxBytes: Int = {
+        if let s = ProcessInfo.processInfo.environment["PAPYR_MCP_MAX_MB"], let mb = Int(s), mb > 0, mb <= 1_000_000 { return mb * 1_048_576 }
+        return 512 * 1_048_576
+    }()
+
     static func url(_ raw: String, name: String = "path") throws -> URL {
         var p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if p.hasPrefix("file://"), let u = URL(string: p) { p = u.path }
@@ -315,6 +340,10 @@ enum Files {
             throw ToolError("'\(name)' is a folder, not a file: \(u.path)")
         }
         guard FileManager.default.isReadableFile(atPath: u.path) else { throw ToolError("'\(name)' is not readable: \(u.path)") }
+        if !dir.boolValue, size(u) > maxBytes {
+            throw ToolError("'\(name)' is too large (\(size(u) / 1_048_576) MB, limit \(maxBytes / 1_048_576) MB; set PAPYR_MCP_MAX_MB to change it).")
+        }
+        opened.append(u.resolvingSymlinksInPath())
         return u
     }
 
@@ -327,7 +356,7 @@ enum Files {
     static func open(_ u: URL, password: String?, name: String = "path") throws -> Source {
         let data: Data
         do { data = try Data(contentsOf: u, options: [.mappedIfSafe]) } catch { throw ToolError("Could not read '\(name)': \(error.localizedDescription)") }
-        guard data.count > 4, data.prefix(1024).range(of: Data("%PDF".utf8)) != nil, let doc = PDFDocument(data: Data(data)) else {
+        guard data.count > 4, data.prefix(1024).range(of: Data("%PDF".utf8)) != nil, let doc = PDFDocument(data: data) else {
             throw ToolError("'\(name)' is not a PDF (\(u.lastPathComponent)). Use convert_to_pdf for other formats.")
         }
         let encrypted = doc.isEncrypted
@@ -353,6 +382,7 @@ enum Files {
         let target: URL
         if let o = try a.string("output"), !o.isEmpty {
             target = try url(o, name: "output")
+            guard target.pathExtension.lowercased() == ext else { throw ToolError("'output' must end in .\(ext): \(target.lastPathComponent)") }
         } else {
             guard let source else { throw ToolError("'output' is required here.") }
             let base = source.deletingPathExtension().lastPathComponent
@@ -362,11 +392,29 @@ enum Files {
         return target
     }
 
+    private static func identity(_ u: URL) -> (dev: UInt64, ino: UInt64)? {
+        var st = stat()
+        guard stat(u.path, &st) == 0 else { return nil }
+        return (UInt64(bitPattern: Int64(st.st_dev)), UInt64(st.st_ino))
+    }
+
     static func checkWritable(_ target: URL, overwrite: Bool) throws {
         var dir: ObjCBool = false
+        // never an input: same path after symlinks, same file (hard link, case-insensitive volume), or same name ignoring case
+        let resolved = target.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(target.lastPathComponent)
+        let id = identity(target)
+        for input in opened {
+            let same = input.path == resolved.path || input.path == target.resolvingSymlinksInPath().path
+                || input.path.lowercased() == resolved.path.lowercased()
+                || (id != nil && identity(input).map { $0 == id! } == true)
+            if same { throw ToolError("Output \(target.path) is the input file; inputs are never modified. Choose another 'output'.") }
+        }
         if FileManager.default.fileExists(atPath: target.path, isDirectory: &dir) {
             if dir.boolValue { throw ToolError("Output \(target.path) is a folder.") }
             if !overwrite { throw ToolError("Output already exists: \(target.path). Pass overwrite: true to replace it, or choose another 'output'.") }
+        }
+        if let type = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.type] as? FileAttributeType, type != .typeRegular {
+            throw ToolError("Output \(target.path) exists but is not a regular file (symlink, device or pipe); choose another 'output'.")
         }
         let folder = target.deletingLastPathComponent()
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &dir), dir.boolValue else {
@@ -374,24 +422,48 @@ enum Files {
         }
     }
 
-    /// Serializes `doc` (re-protected with `protection`, else in the clear) and writes it atomically.
-    static func write(_ doc: PDFDocument, to target: URL, protection: (password: String, permissions: PDFEncryptor.Permissions)?) throws -> JSON {
-        scrubAuthor(doc)
-        let data: Data
+    /// Serializes `doc` (re-protected with `protection`, else in the clear).
+    static func serialize(_ doc: PDFDocument, protection: (password: String, permissions: PDFEncryptor.Permissions)?) throws -> Data {
         if let protection {
-            do { data = try PDFEncryptor.encrypt(doc, userPassword: protection.password, ownerPassword: nil, permissions: protection.permissions) }
+            do { return try PDFEncryptor.encrypt(doc, userPassword: protection.password, ownerPassword: nil, permissions: protection.permissions) }
             catch { throw ToolError("Could not re-protect the output: \(error.localizedDescription)") }
-        } else {
-            // an unlocked encrypted document would re-serialize with its old encryption; an empty user password writes it in the clear
-            let options: [PDFDocumentWriteOption: Any] = doc.isEncrypted ? [.userPasswordOption: ""] : [:]
-            guard let d = doc.dataRepresentation(options: options) else { throw ToolError("PDFKit could not serialize the document.") }
-            data = d
         }
+        // an unlocked encrypted document would re-serialize with its old encryption; an empty user password writes it in the clear
+        let options: [PDFDocumentWriteOption: Any] = doc.isEncrypted ? [.userPasswordOption: ""] : [:]
+        guard let d = doc.dataRepresentation(options: options) else { throw ToolError("PDFKit could not serialize the document.") }
+        return d
+    }
+
+    /// Serializes and writes atomically after re-opening the bytes. `scrub` removes all metadata (Info, XMP) at byte
+    /// level and refuses to write if any is left.
+    static func write(_ doc: PDFDocument, to target: URL, protection: (password: String, permissions: PDFEncryptor.Permissions)?, scrub: Bool = false) throws -> JSON {
+        scrubAuthor(doc)
+        var doc = doc
+        if scrub, let plain = try? serialize(doc, protection: nil), hasXMP(plain) {
+            // PDFKit carries the catalog's XMP packet over; a fresh document with the same pages has none.
+            let fresh = PDFDocument()
+            for i in 0..<doc.pageCount { if let p = doc.page(at: i)?.copy() as? PDFPage { fresh.insert(p, at: fresh.pageCount) } }
+            doc = fresh
+        }
+        var data = try serialize(doc, protection: protection)
+        if scrub && protection == nil { data = MetaScrub.apply(to: data, stripped: true, noProducer: false) }
         guard let check = PDFDocument(data: data), check.pageCount == doc.pageCount else { throw ToolError("The result failed verification; nothing was written.") }
+        if scrub {
+            if let protection, check.isLocked { check.unlock(withPassword: protection.password) }
+            let keys: [PDFDocumentAttribute] = [.titleAttribute, .authorAttribute, .subjectAttribute, .keywordsAttribute, .creatorAttribute]
+            let left = keys.contains { check.documentAttributes?[$0] != nil }
+            guard !left, protection != nil || !hasXMP(data) else { throw ToolError("Metadata could not be removed completely; nothing was written.") }
+        }
         do { try data.write(to: target, options: .atomic) } catch { throw ToolError("Could not write \(target.path): \(error.localizedDescription)") }
         var r: JSON = ["output": target.path, "pages": doc.pageCount, "bytes": data.count]
         if protection != nil { r["protected"] = true }
+        if scrub { r["metadata_cleared"] = true }
         return r
+    }
+
+    /// An XMP packet or a metadata stream is present in the bytes.
+    static func hasXMP(_ data: Data) -> Bool {
+        ["<x:xmpmeta", "<?xpacket", "/Type /Metadata", "/Type/Metadata"].contains { data.range(of: Data($0.utf8)) != nil }
     }
 
     static func write(_ src: Source, _ a: Args, suffix: String = "edited") throws -> JSON {

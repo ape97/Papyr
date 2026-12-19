@@ -3,8 +3,8 @@
 `papyr-mcp` is a small command-line program that lets AI agents (Claude Code, Claude Desktop and any other
 [Model Context Protocol](https://modelcontextprotocol.io) client) work with PDFs on your Mac using Papyr's engine:
 read and search text, render pages, OCR scans, rearrange pages, annotate, sign, fill forms, edit text in place,
-redact for real, protect with AES-256, convert other formats to PDF and more. It runs locally, has no network
-access and never opens a window.
+redact for real, protect with AES-256, convert other formats to PDF and more. It runs locally, makes no network
+connections of its own and never opens a window (see Safety model for HTML/EPUB).
 
 ## Install
 
@@ -42,7 +42,7 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 - Colours: `#RRGGBB`, `#RRGGBBAA` (alpha = opacity) or `black, white, red, green, blue, yellow, orange, purple, gray`.
 - **Writing tools** take `output` and `overwrite`. Default output is a new file beside the input,
   `<name> (edited).pdf` (some tools use a more telling suffix, e.g. `(redacted)`, `(protected)`). An existing file
-  is never replaced unless `overwrite: true`. They return `{output, pages, bytes}` plus tool-specific fields.
+  is never replaced unless `overwrite: true`; `output` must end in `.pdf`. They return `{output, pages, bytes}` plus tool-specific fields.
 - Results are compact JSON in a text block (also sent as `structuredContent`); renders add a PNG image block.
 - Mistakes (wrong page, bad colour, unknown field, wrong password …) come back as `isError: true` with a message
   that says what is wrong and which values are valid.
@@ -99,18 +99,26 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 
 ## Safety model
 
-- **Inputs are never modified.** Files are read into memory; results go to a new file. Replacing an existing file
-  needs `overwrite: true`; writes are atomic and every result is re-opened and checked before it is reported.
+- **Inputs are never modified.** Files are read into memory; results go to a new file. An `output` that is any
+  input of the call (same path, via symlink, relative form, hard link or differing only in case) is refused, also
+  with `overwrite: true`. Outputs must end in `.pdf`; an existing target must be a regular file (no symlink, pipe,
+  folder). Replacing another existing file needs `overwrite: true`, so every writing tool is annotated
+  `destructiveHint: true`. Writes are atomic and every result is re-opened and checked before it is reported.
+- **Size limit.** Input files above 512 MB are refused; set `PAPYR_MCP_MAX_MB` in the server's environment to change it.
+- **Bad numbers** (huge, fractional where whole is needed, beyond ±1e9 for coordinates) come back as `isError`.
 - **Protected inputs stay protected.** Editing a password-protected PDF writes the result with the same password
   (AES-256). Only `unprotect` writes an unencrypted copy.
 - **Passwords** are only taken from arguments; they are never logged, echoed in results or error messages.
 - **Redaction is real.** `redact` (and `redact_original: true`) rebuilds affected pages as images with the boxes
   burned in plus an OCR text layer for the remaining text; the covered content no longer exists in the file. It
-  also clears document metadata. `text_replace`/`text_move` alone only *cover* the old text – it stays extractable,
+  also removes all document metadata (Info dictionary and XMP, scrubbed at byte level like the app does); the result
+  is re-read and `metadata_cleared: true` is only reported when nothing is left, otherwise nothing is written.
+  If the file had an XMP packet the output is rebuilt page by page, which drops the outline. `text_replace`/`text_move` alone only *cover* the old text – it stays extractable,
   and the result says so.
 - **No author leaks.** Annotations are written without the macOS account name.
-- **Local only.** No network access; Pages/Numbers/Keynote files are converted from their embedded preview, the
-  apps are never launched. Nothing but protocol is written to stdout; diagnostics go to stderr.
+- **Local only.** Papyr's code opens no network connections; Pages/Numbers/Keynote files are converted from their
+  embedded preview, the apps are never launched. HTML and EPUB are rendered by the macOS system HTML importer;
+  that blocking of remote resources (images, stylesheets) in untrusted HTML is not guaranteed by this server. Nothing but protocol is written to stdout; diagnostics go to stderr.
 - One request at a time, in order. Closing stdin ends the server cleanly.
 
 ## Limits

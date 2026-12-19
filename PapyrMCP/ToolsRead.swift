@@ -45,7 +45,7 @@ enum ReadTools {
         for i in 0..<scan {
             guard let p = doc.page(at: i) else { continue }
             let s = PageGeometry.displaySize(p)
-            let key = "\(Int(s.width.rounded()))x\(Int(s.height.rounded()))"
+            let key = "\(Int(min(max(s.width, 0), 1e9).rounded()))x\(Int(min(max(s.height, 0), 1e9).rounded()))"
             sizes[key, default: (Geometry.round(s.width), Geometry.round(s.height), 0, i + 1)].count += 1
             if p.rotation != 0 { rotated += 1 }
             for an in p.annotations {
