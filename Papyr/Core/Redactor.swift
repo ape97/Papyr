@@ -10,8 +10,14 @@ enum Redactor {
 
     /// A text selection touches a pending mark (its text must not reach the pasteboard).
     static func covers(_ sel: PDFSelection) -> Bool {
+        // Mark rects per page, read once per call (page.annotations is slow on big documents).
+        var cache: [ObjectIdentifier: [CGRect]] = [:]
         for line in sel.selectionsByLine() {
-            for page in line.pages where covers(line.bounds(for: page), on: page) { return true }
+            for page in line.pages {
+                let key = ObjectIdentifier(page)
+                if cache[key] == nil { cache[key] = marks(on: page).map(\.bounds) }
+                if let rects = cache[key], !rects.isEmpty, rects.contains(where: { $0.intersects(line.bounds(for: page)) }) { return true }
+            }
         }
         return false
     }

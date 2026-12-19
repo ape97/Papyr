@@ -97,11 +97,14 @@ final class ComposerModel {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.rtf, .rtfd, .plainText, .html, UTType(filenameExtension: "docx"), UTType(filenameExtension: "doc")].compactMap { $0 }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let text = try NSAttributedString(url: url, options: [:], documentAttributes: nil)
-            textView?.textStorage?.setAttributedString(text)
-            textChanged()
-        } catch { self.error = error.localizedDescription }
+        Task {
+            do {
+                let local = try await CloudFile.materialize(url)
+                let text = try NSAttributedString(url: local, options: [:], documentAttributes: nil)
+                textView?.textStorage?.setAttributedString(text)
+                textChanged()
+            } catch { self.error = error.localizedDescription }
+        }
     }
 
     func createPDF() {

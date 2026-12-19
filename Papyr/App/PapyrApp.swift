@@ -28,6 +28,9 @@ struct PapyrApp: App {
                 Button("Close") { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w", modifiers: .command)
                 Button("Save…") { ws?.requestSave() }.keyboardShortcut("s", modifiers: .command).disabled(ws == nil)
             }
+            CommandGroup(replacing: .printItem) {
+                Button("Print…") { if let ws { Actions.print(ws) } }.keyboardShortcut("p", modifiers: .command).disabled(ws == nil)
+            }
             CommandGroup(after: .importExport) {
                 Button("Share…") { if let ws { ShareActions.share(ws) } }.disabled(ws == nil)
                 Button("Insert Pages…") { if let ws { Actions.insertFile(ws, after: ws.currentPage) } }.disabled(ws == nil)

@@ -78,6 +78,8 @@ Swift and SwiftUI on PDFKit, Vision and Core Graphics. No web view, no account, 
 
 Converted files open as "Converted – Save as PDF" and are saved as a new PDF.
 
+Limits, iCloud Drive: files that are only placeholders are downloaded first when inserted or dropped (up to 2 minutes, with a "Downloading from iCloud…" chip, then a clear message). Opening a document through the system document machinery relies on the system's own coordinated download.
+
 ## Editing text
 
 Papyr reads the text runs of the page, finds the font, size, colour and baseline of the line you click and matches it with an installed font (embedded subset fonts are mapped to the closest installed family). The new text is placed on the original baseline; the old line is covered by a patch in the sampled paper colour. Lines can be moved, copied, resized and restyled afterwards.

@@ -340,30 +340,9 @@ final class CanvasView: PDFView {
         super.copy(sender)
     }
 
-    /// Region of a page as a bitmap on the pasteboard ("cut out" a part of the document). A region touching a pending
-    /// mark is rendered from the burned-in copy of the page.
-    func copyRegion(_ rect: CGRect, from source: PDFPage) {
-        var page = source
-        if Redactor.covers(rect, on: source) {
-            guard let burned = try? file?.detachedCopy(pages: [source]).pdf.page(at: 0) else {
-                NSSound.beep()
-                workspace?.show(String(localized: "Redaction failed, so nothing was copied."))
-                return
-            }
-            page = burned
-        }
-        let scale: CGFloat = 3
-        guard let ctx = CGContext(data: nil, width: Int(rect.width * scale), height: Int(rect.height * scale), bitsPerComponent: 8,
-                                  bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-        ctx.setFillColor(NSColor.white.cgColor); ctx.fill(CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
-        ctx.scaleBy(x: scale, y: scale)
-        let box = source.bounds(for: .cropBox)   // the burned-in page starts at 0,0
-        ctx.translateBy(x: -(rect.minX - box.minX), y: -(rect.minY - box.minY))
-        page.draw(with: .cropBox, to: ctx)
-        guard let img = ctx.makeImage() else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([NSImage(cgImage: img, size: rect.size)])
+    /// Cmd-P and the system Print item arrive here: print the burned-in copy, never the open document.
+    override func printView(_ sender: Any?) {
+        if let ws = workspace { Actions.print(ws) } else { NSSound.beep() }
     }
 
     // MARK: Keys

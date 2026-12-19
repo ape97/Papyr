@@ -37,11 +37,14 @@ enum DropHandler {
     }
 
     private static func dropFile(_ ws: Workspace, url: URL, at point: CGPoint?, imagesAsPages: Bool) {
-        let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
-        if !imagesAsPages, let type, type.conforms(to: .image), let img = NSImage(contentsOf: url) {
-            dropImage(ws, image: img, at: point, asPage: false)
-        } else {
-            Actions.insert(ws, urls: [url], after: ws.currentPage)
+        Task { @MainActor in
+            guard let url = await Actions.downloaded(ws, url) else { return }
+            let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            if !imagesAsPages, let type, type.conforms(to: .image), let img = NSImage(contentsOf: url) {
+                dropImage(ws, image: img, at: point, asPage: false)
+            } else {
+                Actions.insert(ws, urls: [url], after: ws.currentPage)
+            }
         }
     }
 

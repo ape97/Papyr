@@ -20,7 +20,7 @@ enum OfflineHTML {
 
     // MARK: Encoding
 
-    /// BOM, then `<meta charset>` / `http-equiv` content type, then UTF-8 if valid, else Windows-1252.
+    /// BOM, then `<meta charset>` / `http-equiv` content type, then UTF-8 if valid, else Windows-1252 (Latin-1 never fails).
     static func encoding(of data: Data) -> String.Encoding {
         if data.starts(with: [0xEF, 0xBB, 0xBF]) { return .utf8 }
         if data.starts(with: [0xFF, 0xFE]) { return .utf16LittleEndian }
@@ -29,13 +29,34 @@ enum OfflineHTML {
         if let r = head.range(of: #"(?i)<meta\b[^>]*?charset\s*=\s*["']?\s*([A-Za-z0-9_.:\-]+)"#, options: .regularExpression),
            let n = head[r].range(of: #"(?i)charset\s*=\s*["']?\s*"#, options: .regularExpression) {
             let name = String(head[r][n.upperBound...])
-            let cf = CFStringConvertIANACharSetNameToEncoding(name as CFString)
-            if cf != kCFStringEncodingInvalidId {
-                let e = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
-                if String(data: data, encoding: e) != nil { return e }
-            }
+            for e in candidates(forLabel: name) where String(data: data, encoding: e) != nil { return e }
         }
-        return String(data: data, encoding: .utf8) != nil ? .utf8 : .windowsCP1252
+        if String(data: data, encoding: .utf8) != nil { return .utf8 }
+        return String(data: data, encoding: .windowsCP1252) != nil ? .windowsCP1252 : .isoLatin1
+    }
+
+    /// Encodings to try for a charset label, widest first (the CJK labels browsers decode with the superset tables).
+    static func candidates(forLabel label: String) -> [String.Encoding] {
+        func cf(_ e: CFStringEncodings) -> String.Encoding {
+            String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(e.rawValue)))
+        }
+        let name = label.lowercased()
+        switch name {
+        case "utf-16", "utf16", "utf-16le", "utf-16be":
+            return [.utf8]   // browsers read a BOM-less "utf-16" page as UTF-8
+        case "shift_jis", "shift-jis", "sjis", "x-sjis", "ms_kanji", "windows-31j", "ms932", "cp932":
+            return [cf(.dosJapanese), .shiftJIS]
+        case "gbk", "gb2312", "gb_2312", "x-gbk", "gb18030", "cp936":
+            return [cf(.GB_18030_2000)]
+        case "euc-kr", "ks_c_5601-1987", "windows-949", "cp949":
+            return [cf(.dosKorean), cf(.EUC_KR)]
+        case "big5", "big5-hkscs", "x-x-big5":
+            return [cf(.big5_HKSCS_1999), .init(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.big5.rawValue)))]
+        default:
+            let id = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+            guard id != kCFStringEncodingInvalidId else { return [] }
+            return [String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(id))]
+        }
     }
 
     // MARK: Tags
@@ -139,7 +160,7 @@ enum OfflineHTML {
         if attr == "srcdoc" { return "" }   // a whole embedded document
         if attr == "style" {
             let d = decode(value), c = css(d, ctx)
-            return c == d ? nil : c.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
+            return c == d ? nil : c.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "'", with: "&#39;")
         }
         if srcsets.contains(attr) {
             let urls = value.split(separator: ",").compactMap { $0.split(whereSeparator: \.isWhitespace).first.map(String.init) }

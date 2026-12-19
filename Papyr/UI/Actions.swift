@@ -14,12 +14,24 @@ enum Actions {
     }
 
     static func insert(_ ws: Workspace, urls: [URL], after index: Int) {
-        var at = index
-        for url in urls {
-            let before = ws.file.pdf.pageCount
-            insertOne(ws, url, after: at)
-            at += ws.file.pdf.pageCount - before
+        Task { @MainActor in
+            var at = index
+            for url in urls {
+                guard let local = await downloaded(ws, url) else { continue }
+                let before = ws.file.pdf.pageCount
+                insertOne(ws, local, after: at)
+                at += ws.file.pdf.pageCount - before
+            }
         }
+    }
+
+    /// The file itself once it is readable; an iCloud placeholder is downloaded first (chip, bounded wait).
+    static func downloaded(_ ws: Workspace, _ url: URL) async -> URL? {
+        guard CloudFile.needsDownload(url) else { return url }
+        let own = ws.busy == nil
+        if own { ws.busy = "Downloading from iCloud…"; ws.progress = nil }
+        defer { if own { ws.busy = nil } }
+        do { return try await CloudFile.materialize(url) } catch { ws.show(error.localizedDescription); return nil }
     }
 
     /// A protected PDF asks for its password (three tries) instead of arriving as blank pages.
@@ -125,16 +137,18 @@ enum Actions {
     }
 
     /// Prints the burned-in copy (pending marks black, text beneath gone), never the open document; "Save as PDF" in
-    /// the print panel would otherwise write the covered text.
+    /// the print panel would otherwise write the covered text. The copy is released when the operation ends.
     static func print(_ ws: Workspace) {
-        let view: PDFView
-        do { view = try printView(ws.file, like: ws.canvas) } catch { NSAlert(error: error).runModal(); return }
-        printing = view
-        view.print(with: NSPrintInfo.shared, autoRotate: true)
+        do {
+            let copy = try ws.file.detachedCopy().pdf
+            let info = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo.shared
+            guard let op = copy.printOperation(for: info, scalingMode: .pageScaleDownToFit, autoRotate: true) else {
+                ws.show(String(localized: "Could not prepare printing."))
+                return
+            }
+            op.run()
+        } catch { NSAlert(error: error).runModal() }
     }
-
-    /// Kept alive while the print panel runs.
-    private static var printing: PDFView?
 
     /// Private offscreen view of `detachedCopy()` with the canvas's layout; throws when a mark cannot be burned in.
     static func printView(_ file: PDFFile, like canvas: PDFView?) throws -> PDFView {
