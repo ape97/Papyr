@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Measures launch, 1500-page open/scroll/zoom/page operations, memory, save, OCR and Spotlight timing with generated files only.
-# Writes build/bench/*.json and docs/BENCH.md. Usage: scripts/bench.sh   (Release build in $PAPYR_BUILD_DIR, default build/)
+# Writes build/bench/*.json and docs/BENCH.md. Usage: scripts/bench.sh   (Release build in $PAPYR_BUILD_DIR, default build/dd.noindex)
 set -uo pipefail
 cd "${0:A:h}/.."
 export PAPYR_BUILD_DIR="${PAPYR_BUILD_DIR:-build/dd.noindex}" PAPYR_DEMO_HOME=build/bench-home PAPYR_DEMO_TIMEOUT=400

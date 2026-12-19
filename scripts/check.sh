@@ -2,7 +2,7 @@
 # Gate: warning-free builds (app + papyr-mcp) + headless self-test of the core logic + MCP end-to-end test. Prints RESULT: GREEN/RED.
 set -uo pipefail
 cd "${0:A:h}/.."
-trap "$PWD/scripts/unregister-build.sh" EXIT   # keep build copies out of Launchpad
+trap '"$PWD"/scripts/unregister-build.sh' EXIT   # keep build copies out of Launchpad
 B="${PAPYR_BUILD_DIR:-build/dd.noindex}"   # helpers use their own build dir so parallel runs do not collide
 xcodegen generate >/dev/null || { print "RESULT: RED (xcodegen)"; exit 1 }
 log=$(mktemp)
