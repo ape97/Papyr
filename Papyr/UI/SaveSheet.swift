@@ -1,0 +1,136 @@
+import SwiftUI
+import AppKit
+
+/// "Overwrite or copy?" – Enter confirms the preselected (last used) answer.
+struct SaveSheet: View {
+    @Bindable var ws: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var choice: SaveChoice = .overwrite
+    @State private var failure: String?
+
+    private var file: PDFFile { ws.file }
+    private var name: String { file.sourceURL?.lastPathComponent ?? String(localized: "Untitled") }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Save changes to “\(name)”?").font(.headline)
+            if SaveService.hasSource(file) {
+                Picker("", selection: $choice) {
+                    if SaveService.canOverwrite(file) { Text("Overwrite the original").tag(SaveChoice.overwrite) }
+                    Text("Save a copy next to the original").tag(SaveChoice.copyNext)
+                    Text("Save a copy somewhere else…").tag(SaveChoice.copyElsewhere)
+                }
+                .pickerStyle(.radioGroup).labelsHidden()
+                if choice == .copyNext, let src = file.sourceURL {
+                    Text("→ \(SaveService.copyURL(for: src, in: src.deletingLastPathComponent()).lastPathComponent)").font(.callout).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("You will choose a name and place next.").font(.callout).foregroundStyle(.secondary)
+            }
+            if ws.redactionCount > 0 {
+                Label("\(ws.redactionCount) redaction mark(s) will be applied for good while saving.", systemImage: "checkmark.shield")
+                    .font(.callout).foregroundStyle(.red)
+            }
+            if let failure { Text(failure).font(.callout).foregroundStyle(.red) }
+            HStack {
+                if ws.closeAfterSave || ws.quitAfterSave {
+                    Button("Don't Save", role: .destructive) { discard() }
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) { cancel() }.keyboardShortcut(.cancelAction)
+                Button("Save") { save() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 440)
+        .onAppear {
+            let last = SaveService.remembered
+            choice = (last == .overwrite && !SaveService.canOverwrite(file)) ? .copyNext : last
+        }
+    }
+
+    private func cancel() {
+        ws.closeAfterSave = false; ws.quitAfterSave = false
+        dismiss()
+    }
+
+    private func discard() {
+        file.markSaved()
+        ws.dirty = false
+        dismiss()
+        finishPending()
+    }
+
+    private func save() {
+        do {
+            if SaveService.hasSource(file) { SaveService.remembered = choice }
+            guard try SaveService.save(file, choice: choice) != nil else { return }   // dialog cancelled: stay in the sheet
+            ws.dirty = false
+            ws.contentChanged()
+            dismiss()
+            finishPending()
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func finishPending() {
+        let close = ws.closeAfterSave, quit = ws.quitAfterSave
+        ws.closeAfterSave = false; ws.quitAfterSave = false
+        if close || quit {
+            let win = ws.window
+            DispatchQueue.main.async {
+                win?.close()
+                if quit { NSApp.terminate(nil) }
+            }
+        }
+    }
+}
+
+/// Keeps the window's edited dot in sync and asks before the window closes with unsaved edits.
+struct WindowGuard: NSViewRepresentable {
+    let ws: Workspace
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async { install(on: v.window) }
+        return v
+    }
+
+    func updateNSView(_ v: NSView, context: Context) {
+        v.window?.isDocumentEdited = ws.dirty
+        if ws.window == nil { install(on: v.window) }
+    }
+
+    private func install(on window: NSWindow?) {
+        guard let window, ws.window == nil else { return }
+        ws.window = window
+        let g = CloseGuard(ws: ws, original: window.delegate)
+        ws.closeGuard = g
+        window.delegate = g
+    }
+}
+
+final class CloseGuard: NSObject, NSWindowDelegate {
+    weak var original: NSWindowDelegate?
+    weak var ws: Workspace?
+
+    init(ws: Workspace, original: NSWindowDelegate?) { self.ws = ws; self.original = original }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        super.responds(to: aSelector) || (original?.responds(to: aSelector) ?? false)
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if original?.responds(to: aSelector) == true { return original }
+        return super.forwardingTarget(for: aSelector)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if let ws, MainActor.assumeIsolated({ ws.dirty }) {
+            MainActor.assumeIsolated { ws.closeAfterSave = true; ws.showSaveSheet = true }
+            return false
+        }
+        return original?.windowShouldClose?(sender) ?? true
+    }
+}

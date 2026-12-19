@@ -8,11 +8,11 @@ struct ContentView: View {
     @State private var sidebar = NavigationSplitViewVisibility.all
     @State private var password = ""
     @State private var passwordTry = ""
-    @Environment(\.undoManager) private var undoManager
     @Environment(\.openWindow) private var openWindow
 
-    init(file: PDFFile) {
+    init(file: PDFFile, url: URL?) {
         self.file = file
+        file.sourceURL = url
         _ws = State(initialValue: Workspace(file: file))
     }
 
@@ -47,11 +47,12 @@ struct ContentView: View {
         .focusedSceneValue(\.workspace, ws)
         .sheet(isPresented: $ws.showSignatureSheet) { SignatureSheet(ws: ws) }
         .sheet(isPresented: $ws.showPasswordSheet) { passwordSheet }
+        .background(WindowGuard(ws: ws))
+        .sheet(isPresented: $ws.showSaveSheet) { SaveSheet(ws: ws) }
         .onAppear {
-            file.undoManager = undoManager; ws.refreshRedactionCount()
+            ws.refreshRedactionCount()
             if ProcessInfo.processInfo.environment["PAPYR_LIBRARY"] != nil { openWindow(id: "library") }   // snapshot hook
         }
-        .onChange(of: undoManager) { _, new in file.undoManager = new }
         .navigationTitle(file.convertedFrom == nil ? "" : String(localized: "Converted – save as PDF"))
     }
 

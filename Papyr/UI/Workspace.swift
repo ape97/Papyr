@@ -102,6 +102,15 @@ final class Workspace {
     var showSignatureSheet = false
     var showPasswordSheet = false
     var showAreYouSure = false
+    var showSaveSheet = false
+    var closeAfterSave = false
+    var quitAfterSave = false
+    var dirty = false
+    @ObservationIgnored weak var window: NSWindow?
+    @ObservationIgnored var closeGuard: AnyObject?
+
+    /// All open workspaces, so quitting can ask about every window with unsaved edits.
+    static let registry = NSHashTable<Workspace>.weakObjects()
 
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
@@ -110,6 +119,7 @@ final class Workspace {
         // Snapshot hook for scripts/shot.sh: start with a given tool (PAPYR_TOOL=redact).
         if let name = ProcessInfo.processInfo.environment["PAPYR_TOOL"], let t = Tool(rawValue: name) { tool = t }
         let nc = NotificationCenter.default
+        Workspace.registry.add(self)
         observers.append(nc.addObserver(forName: .papyrPagesChanged, object: file, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.pagesChanged() }
         })
@@ -121,6 +131,7 @@ final class Workspace {
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
     func pagesChanged() {
+        dirty = file.isDirty
         pagesRevision += 1
         canvas?.layoutDocumentView()
         canvas?.refresh()
@@ -128,6 +139,7 @@ final class Workspace {
     }
 
     func contentChanged() {
+        dirty = file.isDirty
         contentRevision += 1
         canvas?.refresh()
         refreshRedactionCount()
@@ -135,6 +147,16 @@ final class Workspace {
 
     func refreshRedactionCount() {
         redactionCount = Redactor.pending(in: file.pdf).reduce(0) { $0 + $1.marks.count }
+    }
+
+    func requestSave() {
+        guard dirty else { return }
+        if !SaveService.hasSource(file) {
+            // Nothing to overwrite or sit next to: straight to a normal Save panel.
+            if (try? SaveService.save(file, choice: .copyElsewhere)) ?? nil != nil { dirty = false; contentChanged() }
+            return
+        }
+        showSaveSheet = true
     }
 
     func show(_ text: String) {

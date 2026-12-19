@@ -17,20 +17,29 @@ final class PDFFile: ReferenceFileDocument {
     static var writableContentTypes: [UTType] { [.pdf] }
 
     let pdf: PDFDocument
-    /// Set by the view; edits register here so the window shows the document as edited and Undo/Redo work.
-    weak var undoManager: UndoManager?
+    /// Papyr keeps its own history and its own "unsaved" state: the system document stays clean, so macOS never
+    /// autosaves over the original. Saving always goes through the Save sheet (overwrite / copy).
+    let history = UndoManager()
+    var undoManager: UndoManager?
+    private(set) var changeCount = 0
+    private var savedCount = 0
+    var isDirty: Bool { changeCount != savedCount }
+    func markSaved() { savedCount = changeCount }
+    /// Where the file came from (nil for a new, unsaved document).
+    var sourceURL: URL?
     /// Set when the file was converted from another format (a Save then asks for a PDF name).
     private(set) var convertedFrom: UTType?
 
-    init() { pdf = Importer.blankDocument() }
+    init() { pdf = Importer.blankDocument(); undoManager = history }
 
     required init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
         pdf = try Importer.document(from: data, type: configuration.contentType)
         if !configuration.contentType.conforms(to: .pdf) { convertedFrom = configuration.contentType }
+        undoManager = history
     }
 
-    init(document: PDFDocument) { pdf = document }
+    init(document: PDFDocument) { pdf = document; undoManager = history }
 
     func snapshot(contentType: UTType) throws -> Data {
         guard let data = pdf.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
@@ -46,6 +55,7 @@ final class PDFFile: ReferenceFileDocument {
     /// Runs `redo` now and records `undo` as its inverse.
     func perform(_ name: String, redo: @escaping () -> Void, undo: @escaping () -> Void, pages: Bool = false) {
         redo()
+        changeCount += 1
         record(name, redo: redo, undo: undo, pages: pages)
         notify(pages: pages)
     }
@@ -53,6 +63,7 @@ final class PDFFile: ReferenceFileDocument {
     private func record(_ name: String, redo: @escaping () -> Void, undo: @escaping () -> Void, pages: Bool) {
         undoManager?.registerUndo(withTarget: self) { me in
             undo()
+            me.changeCount += 1
             me.record(name, redo: undo, undo: redo, pages: pages)
             me.notify(pages: pages)
         }
@@ -206,6 +217,23 @@ final class PDFFile: ReferenceFileDocument {
         }
         let done = replace(pairs, name: "Apply Redactions")
         if done > 0 { pdf.documentAttributes = [:] }   // title/author/keywords may leak what was redacted
+        return done
+    }
+
+    /// Same as `applyRedactions` but blocking – used when saving, where every mark must be burned in before the bytes are written.
+    @discardableResult
+    func applyRedactionsNow(dpi: CGFloat = 300) -> Int {
+        var pairs: [(old: PDFPage, new: PDFPage)] = []
+        for item in Redactor.pending(in: pdf) {
+            let rects = item.marks.map(\.bounds)
+            guard let (image, size) = Redactor.render(item.page, rects: rects, hiding: item.marks, dpi: dpi) else { continue }
+            var lines = OCR.recognize(image, pageSize: size)
+            let boxes = rects.map { PageGeometry.toDisplay($0, on: item.page) }
+            lines.removeAll { l in boxes.contains { $0.intersects(l.rect) } }
+            if let page = OCR.rasterPage(image: image, size: size, lines: lines) { pairs.append((item.page, page)) }
+        }
+        let done = replace(pairs, name: "Apply Redactions")
+        if done > 0 { pdf.documentAttributes = [:] }
         return done
     }
 
