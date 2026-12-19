@@ -12,6 +12,7 @@ enum SelfTestCorpus {
             .filter { $0.pathExtension.lowercased() == "pdf" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         var rows: [Row] = []
         var fidelity: [Double] = []
+        var fitTimes: [Double] = []
         for url in files {
             var row = Row(name: url.lastPathComponent)
             let t0 = Date()
@@ -39,7 +40,7 @@ enum SelfTestCorpus {
                         if let s = page.selectionForLine(at: CGPoint(x: x, y: y)), (s.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 8 { line = s; break outer }
                     }
                 }
-                if let whole = line, case let sel = LineFitter.segment(whole, on: page), let fit = LineFitter.fit(sel, on: page) {
+                if let whole = line, case let sel = LineFitter.segment(whole, on: page), let fit = timedFit(sel, page, &fitTimes) {
                     let rect = sel.bounds(for: page).insetBy(dx: -4, dy: -4)
                     let before = renderRegion(page, rect)
                     let edit = Annotate.lineEdit(fit, text: fit.text)
@@ -103,8 +104,14 @@ enum SelfTestCorpus {
             let sorted = fidelity.sorted()
             print(String(format: "CORPUS retype fidelity: median %.4f, p90 %.4f, worst %.4f over %d files", sorted[sorted.count / 2], sorted[Int(Double(sorted.count) * 0.9)], sorted.last!, sorted.count))
         }
+        if !fitTimes.isEmpty { let t = fitTimes.sorted(); print(String(format: "CORPUS click-to-fit: median %.0f ms, p90 %.0f ms, worst %.0f ms", t[t.count / 2], t[Int(Double(t.count) * 0.9)], t.last!)) }
         let failed = rows.filter { !$0.failures.isEmpty }
         check(failed.isEmpty, "corpus: \(rows.count - failed.count)/\(rows.count) real PDFs pass (failures: \(failed.map(\.name).joined(separator: ", ")))")
+    }
+
+    static func timedFit(_ sel: PDFSelection, _ page: PDFPage, _ times: inout [Double]) -> LineFit? {
+        let t = Date(); defer { times.append(Date().timeIntervalSince(t) * 1000) }
+        return LineFitter.fit(sel, on: page)
     }
 
     static func occurrences(_ word: String, in doc: PDFDocument) -> Int {
