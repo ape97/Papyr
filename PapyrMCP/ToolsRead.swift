@@ -3,7 +3,7 @@ import PDFKit
 
 enum MCPTools {
     static var all: [MCPTool] {
-        ReadTools.all + PageTools.all + EditTools.all + SignatureTools.all + FormTools.all + SecurityTools.all + MetadataTools.all
+        ReadTools.all + PageFileTools.all + LayoutTools.all + EditTools.all + SignatureTools.all + FormTools.all + SecurityTools.all + MetadataTools.all
     }
 }
 

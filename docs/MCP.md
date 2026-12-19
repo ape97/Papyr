@@ -49,6 +49,8 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 
 ## Tools
 
+44 tools in four groups.
+
 ### Reading
 
 | Tool | Arguments | Example |
@@ -80,6 +82,21 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 | `export_images` | pages, format (png/jpeg), dpi, output_dir | `{"path": "/x.pdf", "pages": "1", "format": "jpeg", "dpi": 200}` |
 | `reduce_size` | – | `{"path": "/big.pdf"}` → `output: null` if it would not get smaller |
 | `pdf_ocr` | pages, force | `{"path": "/scan.pdf"}` → searchable copy (invisible text layer) |
+
+### Layout and print
+
+| Tool | Arguments | Example |
+|---|---|---|
+| `pdf_page_sizes` | – | `{"path": "/x.pdf"}` → sizes with counts and paper names (`"12 × A4, 3 × Letter"`), suggested target |
+| `pages_resize` | size (A0–A6, B4, B5, Letter, Legal, Tabloid, Executive) or like_page or most_common or width + height + unit (mm/in/pt), orientation (auto/as_given/portrait/landscape), scaling (fit/fill/stretch/none), margin, background, pages, only_differing | `{"path": "/x.pdf", "size": "A4", "only_differing": true}` → every page A4, text stays searchable |
+| `pages_stamp` | header_left/center/right, footer_left/center/right (tokens `{page} {pages} {date} {file} {title}`), font, font_size, color, margin, first_number, pages, skip_first, mirror | `{"path": "/x.pdf", "footer_center": "Page {page} of {pages}", "skip_first": true}` |
+| `pdf_watermark` | text or image, font, font_size, color, image_scale, angle, opacity, placement (center/tile), behind, pages | `{"path": "/x.pdf", "text": "DRAFT", "opacity": 0.2}` |
+| `pages_nup` | per_sheet (2/4/6/9/16), sheet, landscape, margin, gutter, border, order (across/down), pages | `{"path": "/x.pdf", "per_sheet": 4}` → `sheets` lists which page sits where |
+| `pages_booklet` | sheet, right_to_left, margin, gutter, border, pages | `{"path": "/x.pdf"}` → print double-sided (short edge), fold |
+| `pages_halve` | cut (vertical/horizontal), reverse, pages | `{"path": "/scan.pdf", "cut": "vertical"}` (book spreads → single pages) |
+| `pages_remove_blank` | threshold (% ink, default 0.05), keep_annotated, dry_run, pages | `{"path": "/scan.pdf", "dry_run": true}` → `blank_pages` |
+| `pdf_split` | one of every, ranges, odd_even, max_mb, bookmarks; output_dir | `{"path": "/x.pdf", "bookmarks": true}` → `x (01 Intro).pdf`, … (never overwrites) |
+| `pdf_extract_images` | pages, output_dir, overwrite | `{"path": "/x.pdf"}` → `x images/page-1-1.jpg` (JPEG unchanged, others PNG) |
 
 ### Editing
 
@@ -134,6 +151,14 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 - `reduce_size` mainly shrinks image-heavy files.
 - Renders are capped at 300 dpi and about 16 megapixels.
 - `library_search` only finds PDFs Spotlight has indexed.
+- Resize, header/footer and watermark redraw each page as vectors into a new page (text stays text) and burn the
+  added text into the content; annotations, links, form fields and the outline move along (link target points
+  keep their old coordinates; ink and lines scale, other annotation contents keep their size). Content cropped away
+  by fill mode or by halving stays in the file, hidden.
+- N-up and booklet sheets flatten annotations and drop links; outline entries point at the sheet. Pages with
+  pending redaction marks are refused by N-up, booklet, halve and image extraction.
+- `pdf_extract_images` skips inline images, CCITT/JBIG2 scans and transparency masks (reported as `skipped`).
+- `pdf_split` by size is approximate (each page is measured alone, so parts come out smaller than the limit).
 
 ## Testing
 

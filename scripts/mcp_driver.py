@@ -113,6 +113,50 @@ def form_pdf(path):
     open(path, "wb").write(out)
 
 
+def layout_pdf(path, pages, outline=()):
+    """Pages of (width, height, content); every page lists one 4x3 RGB image; top-level bookmarks (title, page index)."""
+    objs = []
+
+    def add(o):
+        objs.append(o)
+        return len(objs)
+
+    def stream(body, extra=b""):
+        return b"<< /Length %d %s>>\nstream\n" % (len(body), extra) + body + b"\nendstream"
+    cat, pages_id = add(None), add(None)
+    font = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    img = add(stream(bytes([200, 30, 30] * 12), b"/Type /XObject /Subtype /Image /Width 4 /Height 3 /ColorSpace /DeviceRGB /BitsPerComponent 8 "))
+    kids = []
+    for w, h, body in pages:
+        cs = add(stream(body))
+        kids.append(add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /Font << /F1 %d 0 R >> /XObject << /Im1 %d 0 R >> >> >>"
+                        % (pages_id, w, h, cs, font, img)))
+    objs[pages_id - 1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % k for k in kids), len(kids))
+    extra = b""
+    if outline:
+        root = add(None)
+        items = [add(None) for _ in outline]
+        for i, (title, pg) in enumerate(outline):
+            d = b"<< /Title (%s) /Parent %d 0 R /Dest [%d 0 R /XYZ 0 0 0]" % (title.encode(), root, kids[pg])
+            if i > 0:
+                d += b" /Prev %d 0 R" % items[i - 1]
+            if i < len(items) - 1:
+                d += b" /Next %d 0 R" % items[i + 1]
+            objs[items[i] - 1] = d + b" >>"
+        objs[root - 1] = b"<< /Type /Outlines /First %d 0 R /Last %d 0 R /Count %d >>" % (items[0], items[-1], len(items))
+        extra = b" /Outlines %d 0 R" % root
+    objs[cat - 1] = b"<< /Type /Catalog /Pages %d 0 R%s >>" % (pages_id, extra)
+    out = b"%PDF-1.7\n"
+    offs = []
+    for n, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % n + o + b"\nendobj\n"
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+    open(path, "wb").write(out)
+
+
 def text_of(c, path, pages=None, ocr="never", password=None):
     a = {"path": path, "ocr": ocr}
     if pages:
@@ -169,7 +213,9 @@ def main():
     want = {"pdf_info", "pdf_get_text", "pdf_search", "pdf_render_page", "pdf_ocr", "pages_rotate", "pages_delete", "pages_move",
             "pages_extract", "pages_crop", "pages_insert", "pages_merge", "pages_split", "annotate_add", "image_add", "signature_list",
             "signature_add", "text_list_lines", "text_replace", "text_move", "region_move", "redact", "form_list", "form_fill", "protect", "unprotect",
-            "reduce_size", "convert_to_pdf", "export_images", "metadata_get", "metadata_set", "metadata_strip", "library_search", "compare_pages"}
+            "reduce_size", "convert_to_pdf", "export_images", "metadata_get", "metadata_set", "metadata_strip", "library_search", "compare_pages",
+            "pdf_page_sizes", "pages_resize", "pages_stamp", "pdf_watermark", "pages_nup", "pages_booklet", "pages_halve",
+            "pages_remove_blank", "pdf_split", "pdf_extract_images"}
     check(want <= names, "tools/list has all %d tools" % len(want), want - names)
     bad = [t["name"] for t in tl if not t.get("description") or t["inputSchema"].get("type") != "object" or "annotations" not in t
            or any("description" not in p and "oneOf" not in p for p in t["inputSchema"]["properties"].values())]
@@ -277,6 +323,85 @@ def main():
     r, err, _ = c.call("pdf_get_text", path=W("scan.pdf"), ocr="auto")
     check(not err and r["pages"][0]["source"] == "ocr" and "Report" in r["pages"][0]["text"], "get_text ocr auto", r)
 
+
+    # --- layout tools (sizes, resize, stamp, watermark, n-up, booklet, halve, blank pages, split, images) ---
+    def txt(s):
+        return b"BT /F1 24 Tf 72 500 Td (%s) Tj ET" % s
+    lay = W("lay.pdf")
+    layout_pdf(lay, [(595, 842, txt(b"Alpha one") + b" q 40 0 0 30 100 100 cm /Im1 Do Q"), (612, 792, txt(b"Beta two")), (595, 842, b""),
+                     (842, 595, txt(b"Delta four")), (595, 842, txt(b"Echo five")), (595, 842, txt(b"Foxtrot six"))],
+               outline=[("Start", 0), ("Later", 3)])
+    r, err, _ = c.call("pdf_page_sizes", path=lay)
+    check(not err and r["sizes"][0]["name"] == "A4" and r["sizes"][0]["count"] == 4 and not r["uniform"] and r["suggested_size"] == "A4"
+          and "1 × Letter" in r["summary"], "pdf_page_sizes", r)
+    r, err, _ = c.call("pages_resize", path=lay)
+    check(not err and r["output"] == W("lay (resized).pdf") and r["changed_pages"] == 6 and r["sizes_after"] == "5 × A4, 1 × A4 landscape", "pages_resize to A4", r)
+    check("Beta two" in text_of(c, W("lay (resized).pdf"), "2"), "pages_resize keeps text searchable")
+    r, err, _ = c.call("pages_resize", path=lay)
+    check(err and "already exists" in r["_error"], "pages_resize refuses to overwrite", r)
+    r, err, _ = c.call("pages_resize", path=lay, only_differing=True, orientation="portrait", output=W("lay-p.pdf"))
+    check(not err and r["changed_pages"] == 2 and r["sizes_after"] == "6 × A4", "pages_resize only_differing + portrait", r)
+    r, err, _ = c.call("pages_resize", path=lay, width=100, height=150, unit="mm", scaling="fill", output=W("lay-c.pdf"))
+    check(not err and r["sizes_after"].startswith("5 × 100 × 150 mm"), "pages_resize custom mm size", r)
+    for bad, why in [(dict(size="A9"), "must be one of"), (dict(width=100), "both"), (dict(size="A5", like_page=1), "one target"),
+                     (dict(like_page=9), "does not exist"), (dict(scaling="zoom"), "must be one of"), (dict(margin=-1), "between")]:
+        r, err, _ = c.call("pages_resize", path=lay, output=W("bad.pdf"), **bad)
+        check(err and why in r.get("_error", ""), "pages_resize rejects %s" % bad, r)
+    r, err, _ = c.call("pages_stamp", path=lay, footer_center="Page {page} of {pages}", header_left="{file}", skip_first=True)
+    out = W("lay (numbered).pdf")
+    check(not err and r["stamped_pages"] == 5 and "Page 1 of 5" in text_of(c, out, "2") and "lay" in text_of(c, out, "2")
+          and "Page" not in text_of(c, out, "1"), "pages_stamp header/footer with tokens", r)
+    r, err, _ = c.call("pages_stamp", path=lay, output=W("bad.pdf"))
+    check(err and "at least one" in r["_error"], "pages_stamp needs text", r)
+    r, err, _ = c.call("pdf_watermark", path=lay, text="CONFIDENTIAL", opacity=0.5, pages="1")
+    out = W("lay (watermarked).pdf")
+    d, e2, _ = c.call("compare_pages", path=lay, page=1, other_path=out, other_page=1)
+    check(not err and r["watermarked_pages"] == 1 and "CONFIDENTIAL" in text_of(c, out, "1") and not e2 and d["changed_fraction"] > 0.01,
+          "pdf_watermark text", (r, d))
+    r, err, _ = c.call("pdf_watermark", path=lay, text="X", image=W("red.png"), output=W("bad.pdf"))
+    check(err and "not both" in r["_error"], "pdf_watermark text or image", r)
+    r, err, _ = c.call("pdf_watermark", path=lay, image=W("red.png"), placement="tile", output=W("lay-wi.pdf"))
+    check(not err and r["watermarked_pages"] == 6, "pdf_watermark image tiled", r)
+    r, err, _ = c.call("pages_nup", path=lay, per_sheet=4, border=True)
+    check(not err and r["pages"] == 2 and r["sheets"] == [[1, 2, 3, 4], [5, 6, None, None]] and "Echo five" in text_of(c, W("lay (4-up).pdf"), "2"),
+          "pages_nup 4 per sheet", r)
+    r, err, _ = c.call("pages_nup", path=lay, per_sheet=3, output=W("bad.pdf"))
+    check(err and "2, 4, 6, 9 or 16" in r["_error"], "pages_nup rejects 3", r)
+    r, err, _ = c.call("pages_booklet", path=lay)
+    check(not err and r["pages"] == 4 and r["sheets"] == [[None, 1], [2, None], [6, 3], [4, 5]], "pages_booklet imposition (padded)", r)
+    r, err, _ = c.call("pages_halve", path=lay, pages="4")
+    i2, _, _ = c.call("pdf_page_sizes", path=W("lay (halved).pdf"))
+    check(not err and r["pages"] == 7 and r["new_pages"] == 2 and "2 × A5" in i2.get("summary", ""), "pages_halve", (r, i2))
+    r, err, _ = c.call("pages_remove_blank", path=lay, dry_run=True)
+    check(not err and r["blank_pages"] == [3] and not r["written"] and not os.path.exists(W("lay (no blanks).pdf")), "pages_remove_blank dry run", r)
+    r, err, _ = c.call("pages_remove_blank", path=lay)
+    check(not err and r["removed_pages"] == [3] and r["pages"] == 5, "pages_remove_blank", r)
+    parts = W("parts")
+    os.makedirs(parts)
+    r, err, _ = c.call("pdf_split", path=lay, every=2, output_dir=parts)
+    check(not err and r["files"] == 3 and os.path.exists(os.path.join(parts, "lay (part 3).pdf")), "pdf_split every 2", r)
+    before = sorted(os.listdir(parts))
+    r, err, _ = c.call("pdf_split", path=lay, every=2, output_dir=parts)
+    check(err and "already exists" in r["_error"] and sorted(os.listdir(parts)) == before, "pdf_split never overwrites", r)
+    r, err, _ = c.call("pdf_split", path=lay, every=2, output_dir=parts, overwrite=True)
+    check(err and "Unknown argument" in r["_error"], "pdf_split has no overwrite", r)
+    r, err, _ = c.call("pdf_split", path=lay, odd_even=True, output_dir=parts)
+    check(not err and [o["pages"] for o in r["outputs"]] == [3, 3] and r["outputs"][0]["output"].endswith("lay (odd pages).pdf"), "pdf_split odd/even", r)
+    r, err, _ = c.call("pdf_split", path=lay, bookmarks=True, output_dir=parts)
+    check(not err and [os.path.basename(o["output"]) for o in r["outputs"]] == ["lay (01 Start).pdf", "lay (02 Later).pdf"], "pdf_split by bookmarks", r)
+    r, err, _ = c.call("pdf_split", path=lay, ranges=["1-2", "5"], output_dir=parts)
+    check(not err and os.path.basename(r["outputs"][0]["output"]) == "lay (pages 1-2).pdf", "pdf_split ranges", r)
+    r, err, _ = c.call("pdf_split", path=lay, max_mb=0.01, output_dir=W("imgs"))
+    check(not err and r["files"] >= 2, "pdf_split by size", r)
+    r, err, _ = c.call("pdf_split", path=lay, every=2, odd_even=True, output_dir=parts)
+    check(err and "exactly one" in r["_error"], "pdf_split one mode", r)
+    r, err, _ = c.call("pdf_extract_images", path=lay)
+    check(not err and r["count"] == 1 and r["files"][0]["pixels"] == [4, 3] and r["files"][0]["file"].endswith("page-1-1.png"), "pdf_extract_images", r)
+    r, err, _ = c.call("pdf_extract_images", path=lay)
+    check(err and "already exists" in r["_error"], "pdf_extract_images refuses existing files", r)
+    r, err, _ = c.call("pdf_extract_images", path=lay, overwrite=True)
+    check(not err and r["count"] == 1, "pdf_extract_images overwrite", r)
+
     # --- annotations, images, signatures ---
     kinds = [dict(kind="highlight", match="Invoice"), dict(kind="underline", rect=[72, 600, 100, 12]), dict(kind="strikeout", match="customer"),
              dict(kind="note", point=[500, 780], text="Check this"), dict(kind="rectangle", rect=[60, 500, 120, 60], fill="#FFEE0080"),
@@ -383,6 +508,11 @@ def main():
     check(not err and i2["encrypted"] is False and i2["pages"] == n, "unprotect", (r, i2))
     r, err, _ = c.call("protect", path=doc, user_password="pässwort")
     check(err and "ASCII" in r["_error"], "non-ASCII password rejected", r)
+    r, err, _ = c.call("pages_resize", path=W("prot.pdf"), output=W("bad.pdf"))
+    check(err and "password" in r["_error"], "pages_resize: protected file needs the password", r)
+    r, err, _ = c.call("pages_nup", path=W("prot.pdf"), password="open sesame", per_sheet=2, output=W("prot-nup.pdf"))
+    i2, _, _ = c.call("pdf_info", path=W("prot-nup.pdf"))
+    check(not err and r.get("protected") and i2["locked"], "pages_nup keeps protection", (r, i2))
 
     # --- metadata ---
     r, err, _ = c.call("metadata_set", path=doc, title="Quarterly", author="A. Writer", keywords=["alpha", "beta"], output=W("meta.pdf"))

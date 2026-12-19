@@ -2,7 +2,7 @@ import AppKit
 import PDFKit
 import UniformTypeIdentifiers
 
-enum PageTools {
+enum PageFileTools {
     static var all: [MCPTool] { [rotate, delete, move, extract, crop, insert, merge, split, convert, exportImages, reduce] }
 
     static let rotate = MCPTool(

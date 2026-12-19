@@ -252,6 +252,7 @@ enum SelfTest {
         SelfTestFixes.run(check)
         SelfTestMouse.run(check)
         SelfTestRegion.run(check)
+        SelfTestTools.run(check)
         await SelfTestSharp.run(check)
         SelfTestFormats.run(check)
         await SelfTestOCR.run(check)
