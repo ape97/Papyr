@@ -3,7 +3,7 @@
 # Writes build/bench/*.json and docs/BENCH.md. Usage: scripts/bench.sh   (Release build in $PAPYR_BUILD_DIR, default build/)
 set -uo pipefail
 cd "${0:A:h}/.."
-export PAPYR_BUILD_DIR="${PAPYR_BUILD_DIR:-build}" PAPYR_DEMO_HOME=build/bench-home PAPYR_DEMO_TIMEOUT=400
+export PAPYR_BUILD_DIR="${PAPYR_BUILD_DIR:-build/dd.noindex}" PAPYR_DEMO_HOME=build/bench-home PAPYR_DEMO_TIMEOUT=400
 out=build/bench
 rm -rf $out; mkdir -p $out
 launches=()

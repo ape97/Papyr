@@ -3,7 +3,7 @@
 set -uo pipefail
 cd "${0:A:h}/.."
 trap "$PWD/scripts/unregister-build.sh" EXIT   # keep build copies out of Launchpad
-B="${PAPYR_BUILD_DIR:-build}"   # helpers use their own build dir so parallel runs do not collide
+B="${PAPYR_BUILD_DIR:-build/dd.noindex}"   # helpers use their own build dir so parallel runs do not collide
 xcodegen generate >/dev/null || { print "RESULT: RED (xcodegen)"; exit 1 }
 log=$(mktemp)
 xcodebuild -project Papyr.xcodeproj -scheme Papyr -configuration Release -derivedDataPath "$B" build >"$log" 2>&1

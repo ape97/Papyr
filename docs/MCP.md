@@ -9,7 +9,7 @@ connections of its own and never opens a window (see Safety model for HTML/EPUB)
 ## Install
 
 ```sh
-scripts/build-mcp.sh            # builds and prints the path of the binary, e.g. /…/Papyr/build/Build/Products/Release/papyr-mcp
+scripts/build-mcp.sh            # builds and prints the path of the binary, e.g. /…/Papyr/build/dd.noindex/Build/Products/Release/papyr-mcp
 ```
 
 Copy the binary anywhere you like (for example `~/.local/bin/papyr-mcp`); it has no other files.

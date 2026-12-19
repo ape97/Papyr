@@ -2,7 +2,7 @@
 # Runs one demo scene or the benchmark in an isolated home: scripts/demo-run.sh <scene|bench:mode> <out-dir> [light|dark]
 set -uo pipefail
 cd "${0:A:h}/.."
-B="${PAPYR_BUILD_DIR:-build}"
+B="${PAPYR_BUILD_DIR:-build/dd.noindex}"
 app="$B/Build/Products/Release/Papyr.app/Contents/MacOS/Papyr"
 home="${PAPYR_DEMO_HOME:-build/media/home}"
 mkdir -p "$home" "$2"

@@ -1,11 +1,11 @@
 #!/bin/zsh
 # Regenerates all README media from the app itself (generated sample files, isolated home, no focus stealing):
 #   docs/gifs/<scene>.gif and docs/screenshots/{light,dark}/<name>.png
-# Usage: scripts/media.sh [scene …]   (needs a Release build in $PAPYR_BUILD_DIR, default build/, and Screen Recording for the terminal)
+# Usage: scripts/media.sh [scene …]   (needs a Release build in $PAPYR_BUILD_DIR, default build/dd.noindex, and Screen Recording for the terminal)
 set -uo pipefail
 cd "${0:A:h}/.."
 trap "$PWD/scripts/unregister-build.sh" EXIT   # keep build copies out of Launchpad
-export PAPYR_BUILD_DIR="${PAPYR_BUILD_DIR:-build}"
+export PAPYR_BUILD_DIR="${PAPYR_BUILD_DIR:-build/dd.noindex}"
 app="$PAPYR_BUILD_DIR/Build/Products/Release/Papyr.app/Contents/MacOS/Papyr"
 [[ -x $app ]] || { print "media: no build at $app (run PAPYR_BUILD_DIR=$PAPYR_BUILD_DIR scripts/check.sh)"; exit 1 }
 raw=build/media/raw

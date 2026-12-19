@@ -2,7 +2,7 @@
 # Builds the papyr-mcp command-line tool (Release) and prints the absolute path of the binary.
 set -uo pipefail
 cd "${0:A:h}/.."
-B="${PAPYR_BUILD_DIR:-build}"
+B="${PAPYR_BUILD_DIR:-build/dd.noindex}"
 xcodegen generate >/dev/null || { print -u2 "xcodegen failed"; exit 1 }
 log="$B/papyr-mcp-build.log"
 mkdir -p "$B"
