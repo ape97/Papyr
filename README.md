@@ -292,7 +292,9 @@ testing against real PDFs are described in [docs/DEVELOPMENT.md](docs/DEVELOPMEN
 - Signatures are visual only; cryptographic (certificate) signing is planned.
 - Redacted pages are flattened images with an OCR text layer.
 - Saving very large files is bound by PDFKit's serialisation (about 1 s for 1500 pages).
-- Not yet: form creation, stamps, page labels, bookmarks editing, batch actions, German UI.
+- Page tools: Fill and Halve only hide what is cut away (Redact removes it); N-up and Booklet flatten annotations and drop links; Grayscale, Black & White and Invert turn pages into pictures with an invisible text layer; documents over 300 pages get no live preview and Apply cannot be cancelled. Compare, bookmark editing, deskew, colours, flatten, letterhead overlay and poster are available through MCP only (no buttons yet). Scale-to-size keeps link targets at their old coordinates.
+- Verified by self-tests and live use on invented documents; not yet verified on a wide set of real-world files: iWork export through the installed apps and real iCloud placeholders (the latter only simulated).
+- Not yet: form creation, page labels, batch actions, German UI.
 
 ## Permissions and privacy
 
