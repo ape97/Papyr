@@ -52,7 +52,7 @@ enum PDFEncryptor {
         do {
             out = try encrypt(data: plain, userPassword: userPassword, ownerPassword: ownerPassword, permissions: permissions)
         } catch Failure.alreadyEncrypted {
-            guard let clear = document.dataRepresentation(options: [PDFDocumentWriteOption.userPasswordOption: ""]) else { throw Failure.serialization }
+            guard let clear = OutlineWriter.data(document, options: [.userPasswordOption: ""]) else { throw Failure.serialization }
             out = try encrypt(data: clear, userPassword: userPassword, ownerPassword: ownerPassword, permissions: permissions)
         }
         // Never hand out a file that cannot be opened again.

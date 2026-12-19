@@ -78,9 +78,22 @@ final class ToolSheetState {
         try scope.pages(range: range, current: ws.currentPage, selected: ws.selectedIndices, count: ws.file.pdf.pageCount)
     }
 
+    /// Above this many pages no preview is rendered (planning on the main thread would freeze the sheet).
+    nonisolated static let previewPageLimit = 300
+    /// Set by `list`: the document is too big for live previews.
+    var previewSkipped = false
+
     /// The scope's pages, all pages for nil (bounded: previews look at the first ones only).
     func list(_ ws: Workspace) -> [Int] {
-        ((try? pages(ws)) ?? nil) ?? Array(0..<ws.file.pdf.pageCount)
+        previewSkipped = ws.file.pdf.pageCount > Self.previewPageLimit
+        return ((try? pages(ws)) ?? nil) ?? Array(0..<ws.file.pdf.pageCount)
+    }
+
+    /// Shows the "skipped" note instead of a preview; true when it did.
+    func skipLargePreview() -> Bool {
+        guard previewSkipped else { return false }
+        previews = []; previewLabels = []; caption = String(localized: "Preview skipped for large documents")
+        return true
     }
 
     /// Plain-English message for a failure (engine messages are already plain).
@@ -114,7 +127,7 @@ final class ToolSheetState {
     /// Debounced preview: call from `.task(id:)` so a newer option change cancels this one.
     func preview(labels: [String] = [], _ make: () -> (images: [NSImage], caption: String?)) async {
         try? await Task.sleep(for: .milliseconds(180))
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !skipLargePreview() else { return }
         let r = (try? await PageToolRunner.soon(make)) ?? (images: [], caption: nil)
         guard !Task.isCancelled else { return }
         previews = r.images; caption = r.caption; previewLabels = labels
@@ -181,6 +194,7 @@ struct ToolSheetFrame<Options: View>: View {
         }
         .padding(22)
         .frame(width: 680)
+        .interactiveDismissDisabled(st.working)   // Escape must not close the sheet mid-run
     }
 
     private func close() { ws.pageTool = nil; dismiss() }

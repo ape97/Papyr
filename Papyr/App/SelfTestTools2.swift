@@ -117,6 +117,25 @@ enum SelfTestTools2 {
             check(deep?.page == 3 && abs((deep?.top ?? 0) - 400) < 1 && t[0].open && !t[1].open, "outline: nested target, height and open state after reopen")
             check(t.last?.url == "https://example.com/x" && t.last?.page == nil, "outline: web link entry after reopen")
         } else { check(false, "outline save") }
+        // Rotated pages: the jump height survives get -> set -> save -> reopen (display height depends on x there).
+        for rot in [90, 270] {
+            let d = T.make((1...2).map { _ in (a4, textPage([("R", CGPoint(x: 60, y: 700), 14)])) })
+            d.page(at: 0)?.rotation = rot
+            let f = PDFFile(document: d)
+            let want: [CGFloat] = [300, 500]
+            do { try f.applyOutline(want.enumerated().map { E(title: "T\($0.offset)", page: 0, top: $0.element) }) } catch { check(false, "rotated outline apply: \(error)") }
+            var cur = f
+            var ok = true
+            for _ in 0..<2 {
+                guard let data = try? cur.saveData(), let back = PDFDocument(data: data) else { ok = false; break }
+                let t = PageTools.outline(of: back)
+                ok = ok && t.count == 2 && zip(t, want).allSatisfy { abs(($0.top ?? -9999) - $1) < 1 }
+                let next = PDFFile(document: back)
+                do { try next.applyOutline(t) } catch { ok = false }
+                cur = next
+            }
+            check(ok, "outline: jump height kept on /Rotate \(rot) pages after get -> set -> save -> reopen (x2)")
+        }
         // Pure editing
         let renamed = try? PageTools.outlineRename(tree, at: [0, 1], to: "A.2 renamed")
         check(PageTools.outlineEntry(renamed ?? [], at: [0, 1])?.title == "A.2 renamed" && PageTools.outlineEntry(renamed ?? [], at: [0, 1])?.children.count == 1, "outline rename keeps children")
@@ -349,6 +368,29 @@ enum SelfTestTools2 {
         let extractable = (p.string ?? "").contains("Flattened Value")
         print("info flatten: form value extractable as text = \(extractable)")
         check(extractable, "flatten: form value is real text (extractable)")
+        // Displayed-but-not-printed annotations are drawn and removed; hidden ones are neither drawn nor removed.
+        let vis = formDoc()
+        let vp = vis.page(at: 0)!
+        vp.annotations.first { $0.type == "Square" }?.shouldPrint = false
+        let hid = PDFAnnotation(bounds: CGRect(x: 300, y: 300, width: 120, height: 120), forType: .square, withProperties: nil)
+        hid.color = NSColor(srgbRed: 0.1, green: 0.1, blue: 0.9, alpha: 1); hid.border = PDFBorder(); hid.border?.lineWidth = 6
+        hid.shouldDisplay = false
+        vp.addAnnotation(hid)
+        if let r = try? PageTools.flatten(vis, .init(scope: .annotations)), let rp = Optional(SelfTest.roundTrip(r).page(at: 0)!) {
+            check(T.isRed(T.rgb(rp, 102, 360)) && !rp.annotations.contains { $0.type == "Square" && $0.shouldDisplay },
+                  "flatten: non-printing displayed annotation is drawn and removed")
+            check(!T.isRed(T.rgb(rp, 302, 360)) && rp.annotations.contains { $0.type == "Square" && !$0.shouldDisplay },
+                  "flatten: hidden annotation is neither drawn nor removed")
+        } else { check(false, "flatten: visibility flags") }
+        // Encrypting an unlocked encrypted document keeps edited bookmarks (alreadyEncrypted fallback).
+        let enc0 = T.make([(a4, textPage([("A", CGPoint(x: 60, y: 700), 14)])), (a4, textPage([("B", CGPoint(x: 60, y: 700), 14)]))])
+        if let first = try? PDFEncryptor.encrypt(enc0, userPassword: "pw 1", ownerPassword: nil, permissions: .init()),
+           let opened = PDFDocument(data: first), opened.unlock(withPassword: "pw 1"),
+           (try? PageTools.setOutline(opened, [PageTools.OutlineEntry(title: "Kept", page: 1)])) != nil,
+           let again = try? PDFEncryptor.encrypt(opened, userPassword: "pw 2", ownerPassword: nil, permissions: .init()),
+           let back = PDFDocument(data: again), back.unlock(withPassword: "pw 2") {
+            check(PageTools.outline(of: back).map(\.title) == ["Kept"], "encrypt: edited bookmarks survive re-encrypting an unlocked encrypted document")
+        } else { check(false, "encrypt: re-encrypt fixture") }
         let forms = try? PageTools.flatten(src, .init(scope: .forms))
         check(forms?.page(at: 0)?.annotations.map { $0.type ?? "" }.sorted() == ["Link", "Square"], "flatten forms only keeps annotations")
         let notes = try? PageTools.flatten(src, .init(scope: .annotations))

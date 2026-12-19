@@ -46,7 +46,8 @@ extension PageTools {
                 if i != NSNotFound {
                     e.page = i
                     let pt = d.point
-                    if pt.y.isFinite, abs(pt.y) < 1e6 { e.top = CGPoint(x: 0, y: pt.y).applying(displayTransform(p)).y }
+                    // Rotated pages: display height depends on x too, so map the whole point.
+                    if pt.x.isFinite, pt.y.isFinite, abs(pt.x) < 1e6, abs(pt.y) < 1e6 { e.top = pt.applying(displayTransform(p)).y }
                 }
             } else if let u = o.action as? PDFActionURL {
                 e.url = u.url?.absoluteString

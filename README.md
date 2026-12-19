@@ -41,6 +41,16 @@ Click a line to pick it; Papyr detects its font, size and colour. Double-click t
 
 Pick **Move Area**, drag a box around text, a picture or a chart, then drag it where it belongs. Resize by the corner, Option-drag to copy, Undo as always. The moved area becomes a picture; the original stays under a patch until you redact it.
 
+### Page tools
+
+One **Tools** button (⇧⌘T) opens a calm grid. Every tool shows a live preview of the first affected page, applies as **one** Undo step and never touches your file until you save.
+
+- **Page Size**: the sheet lists what the document contains ("12 × A4, 3 × Letter"), suggests a target, and brings every page to A4, Letter, A5, A3, Legal, Tabloid or a custom size (fit, fill or keep scale; portrait, landscape or per page). Pages you insert or merge later get a one-click "Match to A4" chip, and pictures opened as documents are fitted onto a page size you choose.
+- **Page Numbers & Header/Footer**, **Watermark** (text or picture), **Pages per Sheet**, **Booklet**, **Halve Pages**, **Remove Blank Pages** (you see the candidates first), **Split PDF** (by pages, ranges, even/odd or size) and **Extract Images**.
+- Behind the grid for AI agents and scripts (MCP): compare two PDFs (word and visual diff), bookmark editor, straighten scans, grayscale / black-and-white / invert, flatten forms and annotations, letterhead overlay and poster tiling.
+
+Honest limits: Fill and Halve only hide what is cut away (Redact removes it for real). Grayscale, black-and-white and invert turn pages into pictures (search keeps working through an invisible text layer).
+
 ### True redaction
 
 <p align="center">
@@ -113,6 +123,7 @@ The library lists every PDF on the Mac from Spotlight's index. **Write** turns a
 - Forms: fill text fields, checkboxes, radio buttons and pop-ups with any tool.
 - Signatures: draw, type or import once, place with a click; the Date button writes today's date in the page's font.
 - Pages: reorder by drag, rotate, delete, duplicate, insert blank pages or pages from other files, extract, crop.
+- Tools: normalise page sizes (everything A4), page numbers, watermark, pages per sheet, booklet, halve, remove blank pages, split, extract images.
 - Drag out: drag selected pages from the sidebar's "Drag pages out" pill, a library or recent file, or the title-bar icon into Finder, Mail or any app; no menu, no save dialog. Pages arrive as a new PDF (marks burned in, metadata scrubbed), files as untouched copies.
 - Undo and redo for every step. Edits are never autosaved over your file.
 
@@ -168,8 +179,9 @@ Limits: the original text **stays in the file** under the patch (copy, search an
 
 ## For AI agents (MCP)
 
-`papyr-mcp` is a local [MCP](https://modelcontextprotocol.io) server with 34 PDF tools (read, search, render, OCR,
-pages, annotate, sign, forms, text edit, area move, true redaction, AES-256 protection, conversion). Build it with
+`papyr-mcp` is a local [MCP](https://modelcontextprotocol.io) server with 54 PDF tools (read, search, render, OCR,
+pages, page size, stamps, split, compare, bookmarks, colours, annotate, sign, forms, text edit, area move, true
+redaction, AES-256 protection, conversion). Build it with
 `scripts/build-mcp.sh`, then `claude mcp add papyr -- /path/to/papyr-mcp`. Inputs are never modified. Details:
 [docs/MCP.md](docs/MCP.md).
 

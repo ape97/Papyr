@@ -40,7 +40,7 @@ extension PageTools {
             drawPage(page, in: ctx, annotations: false)
             ctx.saveGState()
             ctx.concatenate(displayTransform(page))
-            for a in page.annotations where flattens(a, o.scope) && a.shouldDisplay && a.shouldPrint && a.type != "Popup" {
+            for a in page.annotations where flattens(a, o.scope) && a.shouldDisplay && a.type != "Popup" {
                 a.draw(with: .cropBox, in: ctx)
             }
             ctx.restoreGState()
@@ -48,7 +48,8 @@ extension PageTools {
         var pairs: [(old: PDFPage, new: PDFPage)] = []
         for (k, old) in sources.enumerated() {
             guard let new = out.page(at: k) else { throw Failure.unreadable }
-            copyAnnotations(from: old, to: new) { !flattens($0, o.scope) }
+            // Keep what was not drawn (hidden ones); popups go with their flattened parents.
+            copyAnnotations(from: old, to: new) { !(flattens($0, o.scope) && ($0.shouldDisplay || $0.type == "Popup")) }
             pairs.append((old, new))
         }
         return swapPlan(doc, pairs)

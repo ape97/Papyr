@@ -25,6 +25,7 @@ enum SelfTestToolsUI {
         offers(check)
         forms(check)
         await runner(check)
+        await large(check)
         await chip(check)
     }
 
@@ -112,6 +113,27 @@ enum SelfTestToolsUI {
         do { _ = try await PageToolRunner.run(file, name: "x") { _ in PageTools.Plan(order: [], moves: [], changed: 0) } }
         catch { nothing = (error as? PageTools.Failure) == .nothingToDo }
         check(nothing && !um.canUndo, "runner: nothing to change -> message, no undo step")
+    }
+
+    /// Big documents: no rendered preview, planning only for the first page, all within 1 s.
+    static func large(_ check: Check) async {
+        let big = doc(Array(repeating: a4, count: 400))
+        let ws = Workspace(file: PDFFile(document: big))
+        let st = ToolSheetState()
+        let t0 = Date()
+        let list = st.list(ws)
+        var rendered = false
+        await st.preview { rendered = true; return ([], nil) }
+        var one = PageTools.HalveOptions(cut: .vertical, reverse: false); one.pages = [0]
+        let halved = try? PageTools.halvePlan(big, one)
+        let p = try? PageSizeForm.preview(big, list: list, PageSizeForm().options(pages: nil), render: false)
+        check(list.count == 400 && st.previewSkipped && !rendered && st.caption == "Preview skipped for large documents",
+              "large doc: preview skipped with a note, no rendering")
+        check(halved?.changed == 2 && p != nil && p?.images.isEmpty == true && Date().timeIntervalSince(t0) < 1,
+              "large doc (400 pages): sheet state + plan for the first page in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+        let small = ToolSheetState()
+        _ = small.list(Workspace(file: PDFFile(document: doc(Array(repeating: a4, count: 300)))))
+        check(!small.previewSkipped, "large doc: 300 pages still preview")
     }
 
     static func chip(_ check: Check) async {

@@ -99,7 +99,7 @@ struct PageSizeForm: Hashable {
     }
 
     /// Pages of `list` the options change, the first one before/after and a caption. Throws for an invalid size.
-    static func preview(_ doc: PDFDocument, list: [Int], _ o: PageTools.ResizeOptions)
+    static func preview(_ doc: PDFDocument, list: [Int], _ o: PageTools.ResizeOptions, render: Bool = true)
         throws -> (affected: Int, images: [NSImage], caption: String?) {
         let t = try PageTools.targetSize(o.target, in: doc)
         var affected = 0, first: Int?
@@ -111,6 +111,7 @@ struct PageSizeForm: Hashable {
                 if first == nil { first = i }
             }
         }
+        guard render else { return (affected, [], String(localized: "Preview skipped for large documents")) }
         guard let i = first ?? list.first, let page = doc.page(at: i) else { return (0, [], nil) }
         let before = PageTools.thumbnail(page, maxSide: thumb)
         guard first != nil, let after = PageTools.previewResize(doc, page: i, o, maxSide: thumb) else {
@@ -195,9 +196,9 @@ struct PageSizeSheet: View {
     private func refresh() async {
         try? await Task.sleep(for: .milliseconds(180))
         guard !Task.isCancelled else { return }
-        let doc = ws.file.pdf, list = st.list(ws), o = form.options(pages: nil)
+        let doc = ws.file.pdf, list = st.list(ws), o = form.options(pages: nil), skip = st.previewSkipped
         do {
-            let r = try await PageToolRunner.soon { try PageSizeForm.preview(doc, list: list, o) }
+            let r = try await PageToolRunner.soon { try PageSizeForm.preview(doc, list: list, o, render: !skip) }
             guard !Task.isCancelled else { return }
             st.previews = r.images; st.caption = r.caption; affected = r.affected
             st.previewLabels = r.images.count == 2 ? [String(localized: "Before"), String(localized: "After")] : []
