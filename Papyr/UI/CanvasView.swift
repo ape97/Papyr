@@ -34,7 +34,50 @@ final class CanvasView: PDFView {
         backgroundColor = .underPageBackgroundColor
         pageBreakMargins = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged), name: .PDFViewScaleChanged, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(annotationLayersChanged), name: Self.annotationsDidChange, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(annotationLayersChanged), name: Self.pageDrawingComplete, object: nil)
         observeScrolling()
+    }
+
+    // MARK: Sharp annotations
+
+    // PDFKit renders each annotation into its own layer at 1 pixel per page point and scales that bitmap, so text
+    // annotations look blurry on Retina or when zoomed while page text is re-tiled sharp. Re-render those layers at
+    // the on-screen pixel density. PDFKit posts these (private) names once the layers exist.
+    private static let annotationsDidChange = Notification.Name("PDFViewAnnotationsDidChange")
+    private static let pageDrawingComplete = Notification.Name("PDFPageDrawingComplete")
+    private static let maxLayerPixels: CGFloat = 4096 * 4096
+    private var sharpenQueued = false
+
+    @objc private func annotationLayersChanged() { queueSharpen() }
+
+    private func queueSharpen() {
+        guard !sharpenQueued else { return }
+        sharpenQueued = true
+        DispatchQueue.main.async { [weak self] in
+            self?.sharpenQueued = false
+            self?.sharpenAnnotationLayers()
+        }
+    }
+
+    /// Sets every annotation layer's `contentsScale` to screen scale × zoom (half steps, capped in size).
+    func sharpenAnnotationLayers() {
+        guard let root = layer, let window else { return }
+        let target = ceil(window.backingScaleFactor * scaleFactor * 2) / 2
+        func walk(_ l: CALayer) {
+            if NSStringFromClass(type(of: l)).hasSuffix("AnnotationEffect") {
+                let area = max(l.bounds.width * l.bounds.height, 1)
+                let s = max(1, min(target, (Self.maxLayerPixels / area).squareRoot()))
+                if abs(l.contentsScale - s) > 0.01 { l.contentsScale = s; l.setNeedsDisplay() }
+            }
+            l.sublayers?.forEach(walk)
+        }
+        walk(root)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        queueSharpen()
     }
 
     private var observingScroll = false
@@ -50,7 +93,7 @@ final class CanvasView: PDFView {
         observeScrolling()
     }
 
-    @objc private func viewportChanged() { commitEditor() }
+    @objc private func viewportChanged() { commitEditor(); queueSharpen() }
 
     func refresh() {
         documentView?.needsDisplay = true
