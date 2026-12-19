@@ -1,0 +1,474 @@
+import AppKit
+import PDFKit
+
+/// Scripted demo scenes and stills. Every step calls the same code a click in the app would call.
+@MainActor
+enum DemoScenes {
+    static let size = CGSize(width: Double(Demo.env["PAPYR_DEMO_WIDTH"] ?? "") ?? 1100, height: 760)
+    struct Timeout: Error { let what: String }
+
+    static let all = ["open-scroll", "edit-text", "auto-ocr", "pages", "sign", "redact-save", "library", "compose", "protect"]
+
+    static func run(_ name: String) async throws {
+        _ = try await wait("welcome window") { welcome }
+        welcome?.orderOut(nil)
+        switch name {
+        case "stills": try await stills()
+        case "open-scroll": try await openScroll()
+        case "edit-text": try await editText()
+        case "auto-ocr": try await autoOCR()
+        case "pages": try await pagesScene()
+        case "sign": try await sign()
+        case "redact-save": try await redactSave()
+        case "library": try await library()
+        case "compose": try await compose()
+        case "protect": try await protect()
+        default: throw Timeout(what: "unknown scene \(name)")
+        }
+        print("demo: done \(name)")
+    }
+
+    // MARK: Helpers
+
+    static var welcome: NSWindow? { NSApp.windows.first { $0.title == "Welcome" } }
+
+    static func wait<T>(_ what: String, _ seconds: Double = 15, _ f: () -> T?) async throws -> T {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if let v = f() { return v }
+            await DemoRecorder.settle(0.05)
+        }
+        throw Timeout(what: what)
+    }
+
+    static func place(_ w: NSWindow) {
+        let vis = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        let r = NSRect(x: vis.minX + 40, y: vis.maxY - size.height - 40, width: size.width, height: size.height)
+        w.setFrame(r.insetBy(dx: 20, dy: 0), display: true)   // a second resize makes the toolbar lay out for the final width
+        w.setFrame(r, display: true)
+        w.orderFrontRegardless()
+    }
+
+    static func openDoc(_ key: String) async throws -> (NSWindow, Workspace) {
+        guard let url = Demo.docs[key] else { throw Timeout(what: "doc \(key)") }
+        NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, _ in }
+        let ws = try await wait("workspace \(key)") {
+            Workspace.registry.allObjects.first { $0.file.sourceURL?.standardizedFileURL == url.standardizedFileURL && $0.canvas?.window != nil }
+        }
+        let w = ws.canvas!.window!
+        place(w)
+        ws.canvas?.autoScales = false
+        ws.canvas?.scaleFactor = 1.2
+        ws.goTo(ws.file.pdf.page(at: 0)!)
+        await DemoRecorder.settle(0.4)
+        return (w, ws)
+    }
+
+    static func openWindow(_ id: String, title: String) async throws -> NSWindow {
+        NotificationCenter.default.post(name: .papyrDemoOpenWindow, object: id)
+        let w = try await wait(title) { NSApp.windows.first { $0.title == title && $0.isVisible } }
+        place(w)
+        await DemoRecorder.settle(0.5)
+        return w
+    }
+
+    static func recorder(_ name: String, _ w: NSWindow) -> DemoRecorder {
+        DemoRecorder(dir: Demo.out.appendingPathComponent(name, isDirectory: true), window: w)
+    }
+
+    /// Window point (top-left origin) of a page point.
+    static func point(_ ws: Workspace, page: Int, _ p: CGPoint) -> CGPoint {
+        let c = ws.canvas!, pg = ws.file.pdf.page(at: page)!
+        let v = c.convert(c.convert(p, from: pg), to: nil)
+        return CGPoint(x: v.x, y: c.window!.frame.height - v.y)
+    }
+
+    /// Bottom dock button of a tool (window coordinates, top-left origin).
+    static func dockButton(_ ws: Workspace, _ tool: Tool) -> CGPoint {
+        let c = ws.canvas!
+        let r = c.convert(c.bounds, to: nil)
+        let i = CGFloat(Tool.allCases.firstIndex(of: tool)!)
+        return CGPoint(x: r.midX - 195 + 24 + 38 * i, y: c.window!.frame.height - r.minY - 38)
+    }
+
+    static func mouse(_ ws: Workspace, _ type: NSEvent.EventType, page: Int, _ p: CGPoint, clicks: Int = 1) {
+        let c = ws.canvas!, pg = ws.file.pdf.page(at: page)!
+        let loc = c.convert(c.convert(p, from: pg), to: nil)
+        guard let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: c.window!.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1) else { return }
+        switch type {
+        case .leftMouseDown: c.mouseDown(with: e)
+        case .leftMouseDragged: c.mouseDragged(with: e)
+        default: c.mouseUp(with: e)
+        }
+    }
+
+    static func pick(_ ws: Workspace, _ rec: DemoRecorder?, _ tool: Tool) async {
+        await rec?.glide(to: dockButton(ws, tool), 0.5)
+        rec?.click()
+        ws.tool = tool
+        await rec?.record(0.4)
+    }
+
+    /// Drags on the page from a to b while recording.
+    static func drag(_ ws: Workspace, _ rec: DemoRecorder?, page: Int, from a: CGPoint, to b: CGPoint, _ seconds: Double = 0.8) async {
+        await rec?.glide(to: point(ws, page: page, a), 0.5)
+        mouse(ws, .leftMouseDown, page: page, a)
+        rec?.click()
+        await rec?.glide(to: point(ws, page: page, b), seconds) { t in
+            mouse(ws, .leftMouseDragged, page: page, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+        }
+        if rec == nil { mouse(ws, .leftMouseDragged, page: page, b) }
+        mouse(ws, .leftMouseUp, page: page, b)
+        await rec?.hold(0.5)
+    }
+
+    static func type(_ text: String, into tv: NSTextView?, _ rec: DemoRecorder?) async {
+        for ch in text {
+            tv?.insertText(String(ch), replacementRange: tv?.selectedRange() ?? NSRange(location: 0, length: 0))
+            if let rec { await rec.frame(0.06) }
+        }
+    }
+
+    static func typeSearch(_ ws: Workspace, _ text: String, _ rec: DemoRecorder?) async {
+        if let rec {
+            await rec.glide(to: CGPoint(x: size.width - 120, y: 26), 0.6)
+            rec.click()
+        }
+        ws.searchText = ""
+        for ch in text { ws.searchText.append(ch); if let rec { await rec.frame(0.08) } }
+        ws.runSearch()
+        await rec?.hold(1.4)
+    }
+
+    /// Scrolls with real wheel events, so the page chip and sidebar follow like with a trackpad.
+    static func scroll(_ ws: Workspace, by dy: CGFloat, _ rec: DemoRecorder?, _ seconds: Double = 1.5) async {
+        guard let c = ws.canvas else { return }
+        let n = max(Int(seconds * DemoRecorder.fps), 2)
+        var done: CGFloat = 0
+        for i in 1...n {
+            let t = Double(i) / Double(n), e = CGFloat(t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2)
+            let step = (dy * e - done).rounded()
+            done += step
+            if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-step), wheel2: 0, wheel3: 0),
+               let ev = NSEvent(cgEvent: cg) { c.scrollWheel(with: ev) }
+            if let rec { await rec.frame() }
+        }
+    }
+
+    static func closeAll() async {
+        for ws in Workspace.registry.allObjects {
+            ws.file.markSaved(); ws.dirty = false
+            ws.showSaveSheet = false; ws.showPasswordSheet = false; ws.showMetadataSheet = false
+        }
+        await DemoRecorder.settle(0.6)
+        for w in NSApp.windows where w.isVisible && w.title != "Welcome" {
+            print("demo: closing \(w.title)")
+            w.close()
+        }
+        await DemoRecorder.settle(0.4)
+        print("demo: closed")
+    }
+
+    static func ensureSignature() -> SavedSignature? {
+        if let s = SignatureStore.shared.items.first { return s }
+        guard let img = SignatureStore.image(text: "Alex Sample", fontName: "Snell Roundhand") else { return nil }
+        return SignatureStore.shared.add(img, label: "Signature")
+    }
+
+    // MARK: Scenes
+
+    static func openScroll() async throws {
+        let (w, ws) = try await openDoc("report")
+        let rec = recorder("open-scroll", w)
+        rec.say("Opens instantly – thumbnails, pages and outline at a glance")
+        await rec.hold(1.6)
+        rec.say("Smooth scrolling, even through thousands of pages")
+        await scroll(ws, by: 1500, rec, 2.6)
+        await rec.hold(0.6)
+        ws.goTo(ws.file.pdf.page(at: 0)!)
+        rec.say("Search highlights every match")
+        await typeSearch(ws, "anvil", rec)
+        ws.nextMatch(); await rec.hold(1.2)
+        ws.nextMatch(); await rec.hold(1.4)
+        try rec.finish()
+    }
+
+    static func editText() async throws {
+        let (w, ws) = try await openDoc("report")
+        let rec = recorder("edit-text", w)
+        ws.canvas?.go(to: PDFDestination(page: ws.file.pdf.page(at: 0)!, at: CGPoint(x: 0, y: 700)))
+        await DemoRecorder.settle(0.3)
+        rec.say("Pick the Text tool")
+        await rec.hold(0.8)
+        await pick(ws, rec, .text)
+        rec.say("Click a line – Papyr detects its font and size")
+        let line = CGPoint(x: 100, y: 631)
+        await rec.glide(to: point(ws, page: 0, line), 0.7)
+        mouse(ws, .leftMouseDown, page: 0, line); mouse(ws, .leftMouseUp, page: 0, line)
+        rec.click()
+        await rec.record(0.3); await rec.hold(1.6)
+        rec.say("Double-click and retype – same font, same place")
+        mouse(ws, .leftMouseDown, page: 0, line, clicks: 2)
+        await rec.record(0.3)
+        let tv = w.firstResponder as? NSTextView
+        tv?.selectAll(nil)
+        await rec.frame(0.4)
+        await type("Dear Globex Team,", into: tv, rec)
+        await rec.hold(0.6)
+        ws.canvas?.commitEditor()
+        await rec.hold(1.2)
+        rec.say("Drag any line to move it")
+        await drag(ws, rec, page: 0, from: CGPoint(x: 80, y: 343), to: CGPoint(x: 330, y: 343), 1.0)
+        await rec.hold(1.6)
+        try rec.finish()
+    }
+
+    static func autoOCR() async throws {
+        let (w, ws) = try await openDoc("scan")
+        let rec = recorder("auto-ocr", w)
+        rec.say("A scan without text: Papyr recognizes it in the background")
+        await rec.record(3.0)
+        _ = try? await wait("ocr", 60) { ws.ocrProgress == nil && ws.file.pdf.page(at: 0)?.string?.isEmpty == false ? true : nil }
+        await rec.hold(0.8)
+        rec.say("Now search and select work like in any text PDF")
+        await typeSearch(ws, "Hammer", rec)
+        await rec.hold(1.2)
+        try rec.finish()
+    }
+
+    static func sidebarRow(_ w: NSWindow, _ i: Int) -> CGPoint? {
+        func find(_ v: NSView) -> NSTableView? {
+            if let t = v as? NSTableView, t.convert(t.bounds, to: nil).minX < 300 { return t }
+            for s in v.subviews { if let t = find(s) { return t } }
+            return nil
+        }
+        guard let root = w.contentView?.superview, let t = find(root), i < t.numberOfRows else { return nil }
+        let r = t.convert(t.rect(ofRow: i), to: nil)
+        return CGPoint(x: r.midX, y: w.frame.height - r.midY)
+    }
+
+    static func pagesScene() async throws {
+        let (w, ws) = try await openDoc("report")
+        let rec = recorder("pages", w)
+        let f = ws.file
+        rec.say("Drag thumbnails to reorder pages")
+        await rec.hold(1.0)
+        if let a = sidebarRow(w, 2), let b = sidebarRow(w, 0) {
+            await rec.glide(to: a, 0.6); rec.click(); await rec.frame(0.2)
+            await rec.glide(to: CGPoint(x: b.x, y: b.y - 40), 0.9)
+        }
+        f.move([f.pdf.page(at: 2)!], to: 0)
+        await rec.record(0.5); await rec.hold(1.0)
+        rec.say("Rotate, delete or insert pages – every step can be undone")
+        let p0 = f.pdf.page(at: 0)!
+        ws.selectedPages = [ObjectIdentifier(p0)]
+        if let a = sidebarRow(w, 0) { await rec.glide(to: a, 0.5); rec.click() }
+        f.rotate([p0], by: 90)
+        await rec.record(0.4); await rec.hold(1.0)
+        f.rotate([p0], by: -90)
+        await rec.record(0.3)
+        if let a = sidebarRow(w, 1) { await rec.glide(to: a, 0.5); rec.click() }
+        f.delete([f.pdf.page(at: 1)!])
+        await rec.record(0.4); await rec.hold(1.0)
+        f.insertBlank(after: 0)
+        if let a = sidebarRow(w, 1) { await rec.glide(to: a, 0.5) }
+        await rec.record(0.4); await rec.hold(1.4)
+        try rec.finish()
+    }
+
+    static func sign() async throws {
+        let sig = ensureSignature()
+        let (w, ws) = try await openDoc("report")
+        let rec = recorder("sign", w)
+        ws.canvas?.go(to: PDFDestination(page: ws.file.pdf.page(at: 0)!, at: CGPoint(x: 0, y: 600)))
+        rec.say("Signatures are drawn once and kept for every document")
+        await rec.hold(1.0)
+        await pick(ws, rec, .sign)
+        ws.selectedSignature = sig
+        await rec.hold(0.8)
+        rec.say("Click to place it, then drag or resize")
+        let spot = CGPoint(x: 140, y: 305)
+        await rec.glide(to: point(ws, page: 0, spot), 0.8)
+        mouse(ws, .leftMouseDown, page: 0, spot); rec.click()
+        await rec.record(0.3); await rec.hold(1.0)
+        rec.say("Date places today's date in the page's own font")
+        ws.tool = .sign; ws.placingDate = true
+        let d = CGPoint(x: 400, y: 285)
+        await rec.glide(to: point(ws, page: 0, d), 0.8)
+        mouse(ws, .leftMouseDown, page: 0, d); rec.click()
+        await rec.record(0.3); await rec.hold(1.6)
+        try rec.finish()
+    }
+
+    static func redactSave() async throws {
+        let (w, ws) = try await openDoc("report")
+        let rec = recorder("redact-save", w)
+        ws.canvas?.go(to: PDFDestination(page: ws.file.pdf.page(at: 0)!, at: CGPoint(x: 0, y: 690)))
+        rec.say("Redact: drag a box over what must disappear")
+        await rec.hold(0.8)
+        await pick(ws, rec, .redact)
+        let target = CGRect(x: 455, y: 394, width: 78, height: 20)
+        let off = CGVector(dx: -40, dy: 34)
+        await drag(ws, rec, page: 0, from: CGPoint(x: target.minX + off.dx, y: target.maxY + off.dy),
+                   to: CGPoint(x: target.maxX + off.dx, y: target.minY + off.dy), 0.8)
+        rec.say("Marks can still be moved before saving")
+        await drag(ws, rec, page: 0, from: CGPoint(x: target.midX + off.dx, y: target.midY + off.dy), to: CGPoint(x: target.midX, y: target.midY), 0.8)
+        await rec.hold(0.8)
+        rec.say("Save asks once: overwrite the original or keep a copy")
+        SaveService.remembered = .copyNext
+        await rec.glide(to: CGPoint(x: size.width - 44, y: 26), 0.7); rec.click()
+        ws.requestSave()
+        await rec.record(0.8); await rec.hold(1.8)
+        let sheet = w.attachedSheet
+        if let s = sheet { await rec.glide(to: CGPoint(x: s.frame.maxX - w.frame.minX - 50, y: w.frame.maxY - s.frame.minY - 34), 0.6) }
+        rec.click()
+        _ = try SaveService.save(ws.file, choice: .copyNext)
+        ws.showSaveSheet = false; ws.dirty = false; ws.contentChanged()
+        ws.show("Saved a copy. The covered text is gone for good.")
+        await rec.record(0.8)
+        rec.say("The covered text no longer exists in the file")
+        await typeSearch(ws, "3,575", rec)
+        await rec.hold(1.0)
+        try rec.finish()
+    }
+
+    static func library() async throws {
+        let w = try await openWindow("library", title: "PDF Library")
+        let rec = recorder("library", w)
+        rec.say("PDF Library: every PDF on the Mac, straight from Spotlight")
+        await rec.record(1.0); await rec.hold(1.2)
+        await rec.glide(to: CGPoint(x: 600, y: 420), 0.8)
+        rec.say("Recently opened on top, folders on the left, sortable list below")
+        await rec.hold(1.4)
+        await rec.glide(to: CGPoint(x: 90, y: 200), 0.8)
+        await rec.hold(1.2)
+        try rec.finish()
+    }
+
+    static func compose() async throws {
+        let w = try await openWindow("composer", title: "New Document")
+        let rec = recorder("compose", w)
+        rec.say("Write: a small rich-text editor that turns into a PDF")
+        await rec.hold(0.8)
+        func find(_ v: NSView) -> NSTextView? { if let t = v as? ComposerTextView { return t }; return v.subviews.lazy.compactMap(find).first }
+        guard let tv = w.contentView.flatMap(find) else { throw Timeout(what: "composer text view") }
+        w.makeFirstResponder(tv)
+        tv.typingAttributes[.font] = NSFont(name: "AvenirNext-Bold", size: 26) ?? .boldSystemFont(ofSize: 26)
+        await type("Acme Picnic\n", into: tv, rec)
+        tv.typingAttributes[.font] = NSFont(name: "Georgia", size: 14) ?? .systemFont(ofSize: 14)
+        await type("Saturday at noon by the lake. Bring a blanket; we bring the anvil-shaped cake.\n", into: tv, rec)
+        await rec.hold(1.0)
+        rec.say("Create PDF opens it as a document")
+        if let item = w.toolbar?.items.last, let v = item.view {
+            let r = v.convert(v.bounds, to: nil)
+            await rec.glide(to: CGPoint(x: r.midX, y: w.frame.height - r.midY), 0.6)
+        } else { await rec.glide(to: CGPoint(x: size.width - 70, y: 26), 0.6) }
+        rec.click(); await rec.frame(0.2)
+        NotificationCenter.default.post(name: .papyrDemoCreatePDF, object: nil)
+        let ws = try await wait("composed pdf") { Workspace.registry.allObjects.first { $0.canvas?.window != nil } }
+        let dw = ws.canvas!.window!
+        place(dw)
+        await DemoRecorder.settle(0.5)
+        rec.window = dw
+        rec.cursor = nil
+        await rec.record(0.6); await rec.hold(1.8)
+        try rec.finish()
+    }
+
+    static func protect() async throws {
+        let (w, ws) = try await openDoc("report")
+        let rec = recorder("protect", w)
+        rec.say("Protect: AES-256 password, printing and copying permissions")
+        await rec.hold(0.6)
+        ws.showPasswordSheet = true
+        await rec.record(0.6)
+        if let sheet = w.attachedSheet {
+            for field in secureFields(sheet.contentView) {
+                sheet.makeFirstResponder(field)
+                await type("correct-horse-42", into: sheet.firstResponder as? NSTextView, rec)
+            }
+        }
+        await rec.hold(1.6)
+        ws.showPasswordSheet = false
+        await rec.record(0.5)
+        rec.say("Document Info: edit metadata or remove all of it")
+        ws.showMetadataSheet = true
+        await rec.record(0.6); await rec.hold(2.2)
+        ws.showMetadataSheet = false
+        await rec.record(0.4)
+        try rec.finish()
+    }
+
+    static func secureFields(_ v: NSView?) -> [NSTextField] {
+        guard let v else { return [] }
+        var out: [NSTextField] = []
+        if let f = v as? NSSecureTextField { out.append(f) }
+        for s in v.subviews { out += secureFields(s) }
+        return out
+    }
+
+    // MARK: Stills
+
+    static func stills() async throws {
+        let dir = Demo.out
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func shot(_ w: NSWindow, _ name: String) async { print("demo: still \(name)"); await DemoRecorder(dir: dir.appendingPathComponent(".tmp"), window: w).still(dir.appendingPathComponent(name + ".png")) }
+
+        if let wel = welcome { wel.orderFrontRegardless(); await DemoRecorder.settle(0.5); await shot(wel, "welcome"); wel.orderOut(nil) }
+
+        let (w, ws) = try await openDoc("report")
+        ws.searchText = "anvil"; ws.runSearch()
+        await shot(w, "document")
+        ws.searchText = ""; ws.runSearch()
+
+        ws.tool = .text
+        mouse(ws, .leftMouseDown, page: 0, CGPoint(x: 100, y: 631), clicks: 2)
+        await DemoRecorder.settle(0.3)
+        await shot(w, "edit-text")
+        ws.canvas?.commitEditor()
+        ws.tool = .browse
+
+        ws.showPasswordSheet = true
+        await DemoRecorder.settle(0.8)
+        if let sheet = w.attachedSheet {
+            for field in secureFields(sheet.contentView) { sheet.makeFirstResponder(field); await type("correct-horse-42", into: sheet.firstResponder as? NSTextView, nil) }
+        }
+        await shot(w, "protect")
+        ws.showPasswordSheet = false
+        await DemoRecorder.settle(0.8)
+        ws.showMetadataSheet = true
+        await DemoRecorder.settle(0.8)
+        await shot(w, "document-info")
+        ws.showMetadataSheet = false
+        await DemoRecorder.settle(0.8)
+
+        ws.canvas?.go(to: PDFDestination(page: ws.file.pdf.page(at: 0)!, at: CGPoint(x: 0, y: 690)))
+        ws.tool = .redact
+        await drag(ws, nil, page: 0, from: CGPoint(x: 455, y: 414), to: CGPoint(x: 533, y: 394))
+        await drag(ws, nil, page: 0, from: CGPoint(x: 160, y: 523), to: CGPoint(x: 300, y: 505))
+        await shot(w, "redact")
+        SaveService.remembered = .copyNext
+        ws.requestSave()
+        await DemoRecorder.settle(0.8)
+        await shot(w, "save-sheet")
+        await closeAll()
+
+        let lib = try await openWindow("library", title: "PDF Library")
+        await DemoRecorder.settle(1.0)
+        await shot(lib, "library")
+        lib.close()
+
+        let comp = try await openWindow("composer", title: "New Document")
+        func find(_ v: NSView) -> NSTextView? { if let t = v as? ComposerTextView { return t }; return v.subviews.lazy.compactMap(find).first }
+        if let tv = comp.contentView.flatMap(find) {
+            comp.makeFirstResponder(tv)
+            tv.typingAttributes[.font] = NSFont(name: "AvenirNext-Bold", size: 26) ?? .boldSystemFont(ofSize: 26)
+            await type("Acme Picnic\n", into: tv, nil)
+            tv.typingAttributes[.font] = NSFont(name: "Georgia", size: 14) ?? .systemFont(ofSize: 14)
+            await type("Saturday at noon by the lake. Bring a blanket; we bring the anvil-shaped cake.\n", into: tv, nil)
+        }
+        await shot(comp, "composer")
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(".tmp"))
+    }
+}

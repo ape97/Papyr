@@ -32,6 +32,7 @@ struct ContentView: View {
                 ToolDock(ws: ws).padding(.bottom, 16)
                 PageChip(ws: ws).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(16)
                 if ws.hasForm && ws.tool == .browse { FormHint().frame(maxHeight: .infinity, alignment: .top).padding(.top, 12) }
+                if !ws.matches.isEmpty { matchBar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12) }
                 if let p = ws.ocrProgress { OCRChip(done: p.done, total: p.total).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(12).transition(.opacity) }
                 if let busy = ws.busy { busyOverlay(busy) }
                 if let toast = ws.toast {
@@ -94,15 +95,6 @@ struct ContentView: View {
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItemGroup(placement: .primaryAction) {
             Menu {
-                Button("Zoom to Fit") { ws.canvas?.zoomToFit() }
-                Button("Actual Size") { ws.canvas?.actualSize() }
-                Button("Zoom In") { ws.canvas?.zoomIn(nil) }
-                Button("Zoom Out") { ws.canvas?.zoomOut(nil) }
-                Divider()
-                Button("Go to Page…") { ws.showGoToPage = true }
-            } label: { Label("Zoom", systemImage: "plus.magnifyingglass") }
-                .help("Zoom and navigate").accessibilityLabel("Zoom")
-            Menu {
                 Button("Share…", systemImage: "square.and.arrow.up") { ShareActions.share(ws) }
                 Divider()
                 Button("Save a Copy…", systemImage: "doc.badge.arrow.up") { Actions.saveCopy(ws) }
@@ -120,17 +112,20 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!ws.dirty).help("Save changes").accessibilityLabel("Save")
         }
-        ToolbarItem(placement: .navigation) {
-            if !ws.matches.isEmpty {
-                HStack(spacing: 4) {
-                    Button { ws.nextMatch(-1) } label: { Image(systemName: "chevron.up") }
-                        .help("Previous Match").accessibilityLabel("Previous Match")
-                    Button { ws.nextMatch(1) } label: { Image(systemName: "chevron.down") }
-                        .help("Next Match").accessibilityLabel("Next Match")
-                    Text("\(ws.matchIndex + 1)/\(ws.matches.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                }
-            }
+    }
+
+    /// Search results navigator; lives on the canvas so the toolbar never runs out of room.
+    private var matchBar: some View {
+        HStack(spacing: 6) {
+            Button { ws.nextMatch(-1) } label: { Image(systemName: "chevron.up") }
+                .help("Previous Match").accessibilityLabel("Previous Match")
+            Button { ws.nextMatch(1) } label: { Image(systemName: "chevron.down") }
+                .help("Next Match").accessibilityLabel("Next Match")
+            Text("Match \(ws.matchIndex + 1) of \(ws.matches.count)").font(.callout).monospacedDigit()
         }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .glassEffect(.regular, in: .capsule)
     }
 
     private func busyOverlay(_ text: String) -> some View {

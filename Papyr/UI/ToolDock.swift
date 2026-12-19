@@ -58,7 +58,7 @@ struct ContextBar: View {
                             ForEach(textFamilies(s.font), id: \.self) { fam in
                                 Button(fam) { setFont(NSFontManager.shared.convert(ws.fontOverride ?? s.font, toFamily: fam)) }
                             }
-                        } label: { Label(s.displayName, systemImage: "textformat") }
+                        } label: { Label(shownName(s), systemImage: "textformat") }
                             .menuStyle(.borderlessButton).fixedSize().help("Font")
                         Stepper(value: Binding(get: { s.font.pointSize }, set: { v in
                             setFont(CTFontCreateCopyWithAttributes((ws.fontOverride ?? s.font) as CTFont, v, nil, nil) as NSFont)
@@ -122,6 +122,11 @@ struct ContextBar: View {
     private func setFont(_ f: NSFont) {
         ws.fontOverride = f; ws.detectedStyle?.font = f
         ws.canvas?.restyleSelectedText(font: f, color: nil)
+    }
+
+    /// Embedded subset fonts carry a tag ("AAAAAD+Georgia"): show only the real name.
+    private func shownName(_ s: TextStyle) -> String {
+        s.displayName.replacing(/^[A-Z]{6}\+/, with: "")
     }
 
     /// Detected family first, then common installed families.

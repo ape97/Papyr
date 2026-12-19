@@ -51,7 +51,7 @@ struct MetadataSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 460, height: 560)
+        .frame(width: 460, height: 620)
         .onAppear(perform: load)
         .confirmationDialog("Remove all metadata?", isPresented: $confirmStrip, titleVisibility: .visible) {
             Button("Remove All Metadata", role: .destructive) { strip() }

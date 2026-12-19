@@ -270,7 +270,7 @@ final class Workspace {
 
     func runSearch() {
         let q = searchText.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { matches = []; canvas?.highlightedSelections = nil; return }
+        guard !q.isEmpty else { matches = []; canvas?.highlightedSelections = nil; canvas?.clearSelection(); return }
         matches = file.pdf.findString(q, withOptions: [.caseInsensitive, .diacriticInsensitive])
         matches.forEach { $0.color = NSColor.systemYellow.withAlphaComponent(0.6) }
         canvas?.highlightedSelections = matches

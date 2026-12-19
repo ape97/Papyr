@@ -9,6 +9,7 @@ enum WelcomeState {
     private static let autoShown = NSHashTable<NSWindow>.weakObjects()
 
     static func register(_ window: NSWindow) {
+        if Demo.active { return }   // the demo keeps it as launch pad
         if let t = userRequested, Date().timeIntervalSince(t) < 3 { return }
         autoShown.add(window)
     }
@@ -66,6 +67,9 @@ struct WelcomeView: View {
         .background(WindowReader { WelcomeState.register($0) })
         .background(dropping ? Color.accentColor.opacity(0.12) : .clear)
         .overlay { if dropping { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8])).padding(10) } }
+        .onReceive(NotificationCenter.default.publisher(for: .papyrDemoOpenWindow)) { note in
+            if let id = note.object as? String { openWindow(id: id) }
+        }
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
             for p in providers {
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
@@ -92,7 +96,7 @@ struct WelcomeView: View {
     }
 
     @ViewBuilder private var recents: some View {
-        let urls = Array(NSDocumentController.shared.recentDocumentURLs.prefix(5))
+        let urls = Array((Demo.active ? Demo.recents : NSDocumentController.shared.recentDocumentURLs).prefix(5))
         if !urls.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Recent").font(.headline)

@@ -1,43 +1,178 @@
-# Papyr
+<p align="center">
+  <img src="docs/images/icon.png" alt="Papyr icon" width="128">
+</p>
 
-A fast, simple PDF reader and editor for macOS 26+. Native Swift/SwiftUI on PDFKit, Vision and Core Graphics – no web view, no subscriptions.
+<h1 align="center">Papyr</h1>
 
-- **Opens instantly** with a Welcome window (no file dialog): open, new document, recent files, or drop a file on it. Tabs, iCloud Drive files, undo and redo for every edit.
-- **Everyday toolbar**: New/Open, Undo/Redo, PDF Library, Add Pages, Recognize Text, Zoom, Share, and a Save button that lights up when there are changes.
-- **Many formats**: PDF, images (PNG, JPEG, HEIC, TIFF – multi-page too), Word (.doc/.docx), Pages, ODT, Markdown, RTF, HTML and plain text are converted to PDF on open.
-- **Write**: a small rich-text editor (fonts, sizes, lists, colors, pictures) that turns into a PDF with one click.
-- **PDF Library**: every PDF on the Mac from Spotlight's index – recently opened or added, folder list, sortable table with previews.
-- **Saving asks once**: overwrite the original or save a copy next to it or elsewhere. The last answer is preselected. Edits are never autosaved over your file.
-- **Pages**: thumbnail sidebar (drag to reorder, rotate, delete, duplicate, insert blank pages or pages from other files, extract), plus an **Outline** tab when the PDF has a table of contents. A page chip (bottom-left) shows "3 / 120" and opens Go to Page (⌥⌘G).
-- **View**: Zoom In/Out (⌘+ / ⌘−), Actual Size (⌘0), Zoom to Fit (⌘9), Single Page, Continuous or Two Pages, Next/Previous Page (⌘↓ / ⌘↑).
-- **Text**: click a line to edit it – Papyr reads the font, size and color of the page and keeps them. Click empty space to add text in the nearest text's font.
-- **Markup**: highlight, underline, strikethrough, draw, shapes and arrows (optionally filled, with adjustable opacity), notes, pictures (paste, drop or pick).
-- **Forms**: fill in PDF form fields (text, checkboxes, radio buttons, pop-ups) directly, with any tool.
-- **Signatures**: draw, type or import a signature once, keep it, place it with a click, move and resize it. The **Date** button places today's date in the page's font.
-- **OCR**: one click makes scans searchable and selectable (Vision, languages detected automatically).
-- **True redaction**: mark areas (drag, text selection, or find-and-mark), then redact for good – with the button or automatically when you save. Affected pages are rebuilt as flat images with the black boxes burned in, so the covered content no longer exists in the file. Document metadata is cleared.
-- **Share and export**: Share… (a temporary copy with your pending edits), Save a Copy, Save with Password, Save Reduced Copy (smaller file size), pages as PNG, print.
-- **Drag and drop**: drop files, PDFs or pictures from other apps onto the page (pictures land where you drop them) or onto the sidebar. Drag the proxy icon in the title bar to move the file.
-- English UI.
+<p align="center">A fast, native PDF editor for the Mac: read, retype, sign, redact and organise PDFs without a subscription.</p>
 
-## Honest limits
+<p align="center">
+  <a href="#build-and-test"><img src="https://img.shields.io/badge/macOS-26%2B-black?logo=apple" alt="macOS 26+"></a>
+  <a href="#build-and-test"><img src="https://img.shields.io/badge/Apple%20silicon-native-black?logo=apple" alt="Apple silicon"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
+</p>
 
-- *Edit text* hides the original line under a patch in the paper colour and draws the new text on top. The old text is still inside the file – use **Redact** when it must really disappear.
-- Signatures are visual signatures, not cryptographic ones (no certificate/PKCS#7 yet).
-- Redacted pages are flattened (links and form fields on those pages are lost).
+Swift and SwiftUI on PDFKit, Vision and Core Graphics. No web view, no account, nothing leaves the Mac.
 
-## Build
+## In action
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/gifs/open-scroll.gif" alt="Opening a PDF, scrolling and searching"><br><b>Open, scroll, search</b></td>
+    <td width="50%"><img src="docs/gifs/edit-text.gif" alt="Clicking a line shows its font, retyping it, dragging another line"><br><b>Edit existing text</b> in the detected font</td>
+  </tr>
+  <tr>
+    <td><img src="docs/gifs/auto-ocr.gif" alt="A scanned receipt is recognised in the background, then searched"><br><b>Scans become searchable</b> on their own</td>
+    <td><img src="docs/gifs/pages.gif" alt="Reordering, rotating, deleting and inserting pages in the sidebar"><br><b>Pages</b>: reorder, rotate, delete, insert</td>
+  </tr>
+  <tr>
+    <td><img src="docs/gifs/sign.gif" alt="Placing a saved signature and today's date"><br><b>Sign</b> with a saved signature and the date</td>
+    <td><img src="docs/gifs/redact-save.gif" alt="Marking an amount, moving the mark, saving a copy; the text is gone"><br><b>True redaction</b>, then save a copy</td>
+  </tr>
+  <tr>
+    <td><img src="docs/gifs/library.gif" alt="PDF Library window with recent files, folders and a sortable list"><br><b>PDF Library</b>: every PDF on the Mac</td>
+    <td><img src="docs/gifs/compose.gif" alt="Writing a short text and turning it into a PDF"><br><b>Write</b> a document, get a PDF</td>
+  </tr>
+  <tr>
+    <td><img src="docs/gifs/protect.gif" alt="Protect sheet with AES-256 password, then Document Info"><br><b>Protect</b> with AES-256 and edit metadata</td>
+    <td></td>
+  </tr>
+</table>
+
+<sub>The animations and screenshots are rendered by the app itself from invented sample documents (`scripts/media.sh`); nothing on a real Mac is recorded.</sub>
+
+## Features
+
+**Reading**
+- Welcome window instead of a file dialog: open, write a new document, recent files, drop a file.
+- Thumbnails and outline sidebar, page chip with Go to Page (⌥⌘G), single page, continuous or two pages, tabs.
+- Search with highlighted matches and a match navigator; scans are recognised in the background so search works there too.
+- PDF Library: all PDFs from Spotlight's index, recently opened or added, by folder, sortable, with previews.
+
+**Editing**
+- Text: click a line to pick it (font, size and colour are detected), double-click to retype, drag to move, Option-drag to copy, resize by the corner. Click empty space to add text in the nearest text's font.
+- Markup: highlight, underline, strikethrough, freehand, shapes and arrows (filled or outlined), notes, pictures.
+- Forms: fill text fields, checkboxes, radio buttons and pop-ups with any tool.
+- Signatures: draw, type or import once, place with a click; the Date button writes today's date in the page's font.
+- Pages: reorder by drag, rotate, delete, duplicate, insert blank pages or pages from other files, extract, crop.
+- Undo and redo for every step. Edits are never autosaved over your file.
+
+**Saving and sharing**
+- Save asks once: overwrite the original, a copy next to it, or a copy elsewhere (the last answer is preselected).
+- Share with pending edits, Save a Copy, Save Reduced Copy, export pages as PNG, print.
+- Document Info (⌘I): title, author, subject, keywords; "Remove All Metadata" strips XMP and annotation authors too.
+
+## Supported formats
+
+| Format | How it opens | Limits |
+|---|---|---|
+| PDF | Directly (PDFKit) | Password-protected files ask for the password; owner restrictions are lifted after unlocking so the tools work |
+| Images: PNG, JPEG, HEIC/HEIF, TIFF, GIF, BMP, WebP, AVIF | One page per image or frame, pixels embedded unchanged | – |
+| SVG | Drawn as vectors onto a page | Uses the system SVG renderer (no scripts, limited filters) |
+| Word (.docx, .doc), ODT, RTF, RTFD, HTML, plain text | Converted to A4 pages via the system text importers | Complex layouts (columns, floating boxes, tracked changes) are simplified |
+| Markdown | Headings, lists, code, quotes and links styled on A4 | Tables become tab-separated rows; images are not embedded |
+| CSV, TSV | Ruled table, header repeated on every page | Very wide tables get narrow columns |
+| EPUB | Chapters in reading order, as text pages | No fixed-layout EPUB, no DRM |
+| Pages, Numbers, Keynote | Exported to PDF by the installed iWork app (started hidden) | Without the app only the embedded preview is shown (Keynote: the first slide) |
+| PostScript, EPS | PDF-wrapped files open directly; Ghostscript (`gs`) is used when installed | Otherwise only the embedded preview image, if the file has one |
+
+Converted files open as "Converted – Save as PDF" and are saved as a new PDF.
+
+## Editing text
+
+Papyr reads the text runs of the page, finds the font, size, colour and baseline of the line you click and matches it with an installed font (embedded subset fonts are mapped to the closest installed family). The new text is placed on the original baseline; the old line is covered by a patch in the sampled paper colour. Lines can be moved, copied, resized and restyled afterwards.
+
+Limits: the original text **stays in the file** under the patch (copy, search and accessibility tools still find it) unless you redact it. Lines on coloured or patterned backgrounds, rotated text and fonts that are not installed are approximations.
+
+## Security
+
+- **Passwords**: Save with Password writes PDF 2.0 standard security, revision 6 (AES-256), with printing and copying permissions. Opening and re-saving keeps the password.
+- **True redaction**: marked areas are burned into a flattened image of the page and the page's text layer is rebuilt by OCR from that image, so covered text, images and vector content are gone from the file. Pending marks are applied automatically when saving.
+- **Metadata**: redaction clears document metadata; "Remove All Metadata" strips the info dictionary, XMP and annotation authors. Your account name is never written as annotation author.
+- **Limits**: redacted pages lose their links and form fields and become images with an OCR text layer; signatures are visual, not cryptographic (no certificates); use printable ASCII passwords: other readers treat accented characters differently.
+
+## Keyboard shortcuts
+
+| Action | Keys |
+|---|---|
+| Tools: Select, Text, Highlight, Draw, Shapes, Sign, Image, Redact, Crop, Note | V, T, H, D, S, G, I, R, C, N |
+| Save… / Close | ⌘S / ⌘W |
+| Undo / Redo | ⌘Z / ⇧⌘Z |
+| Zoom in / out / actual size / fit | ⌘+ / ⌘− / ⌘0 / ⌘9 |
+| Next / previous page | ⌘↓ / ⌘↑ |
+| Go to page | ⌥⌘G |
+| Document Info | ⌘I |
+| PDF Library / Welcome window | ⇧⌘L / ⇧⌘0 |
+| Edit picked line / delete picked text / nudge | Return / Delete / arrow keys (⇧ = 10 pt) |
+
+## For AI agents (MCP)
+
+`papyr-mcp` is a local [MCP](https://modelcontextprotocol.io) server with 33 PDF tools (read, search, render, OCR,
+pages, annotate, sign, forms, text edit, true redaction, AES-256 protection, conversion). Build it with
+`scripts/build-mcp.sh`, then `claude mcp add papyr -- /path/to/papyr-mcp`. Inputs are never modified. Details:
+[docs/MCP.md](docs/MCP.md).
+
+## Performance
+
+Measured by `scripts/bench.sh` on a Mac16,8 (Apple M4 Pro, 24 GB), macOS 27.0.1, Release build. Generated files only; details in [docs/BENCH.md](docs/BENCH.md).
+
+| Measurement | Result |
+|---|---|
+| Launch to first window, first launch in the run | 233 ms |
+| Launch to first window, warm (median of 5) | 218 ms |
+| Open a 1500-page PDF until drawn | 444 ms |
+| Scroll step through 1500 pages (median / p95) | 0.6 / 1.0 ms |
+| Zoom step (median / max) | 1.6 / 2.1 ms |
+| Move one page (1500 pages) | 60 ms |
+| Rotate one page / 100 pages | 32 / 96 ms |
+| Delete one page / insert blank page | 32 / 33 ms |
+| Undo (page operation) | 121 ms |
+| Save 1500 pages (PDFKit serialisation alone) | 1073 ms (1076 ms), 3.5 MB |
+| OCR, first page / following pages | 208 ms / 7.8 pages/s |
+| PDF Library: first Spotlight results / all gathered | 24 / 92 ms (2828 PDFs) |
+| Memory after launch | 33 MB |
+| Memory with the 1500-page PDF open | 211 MB |
+| Memory after scrolling through all 1500 pages | 321 MB |
+| Memory after closing it | 235 MB |
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/light/document.png" alt="Document window with sidebar and tools (light)" width="49%">
+  <img src="docs/screenshots/dark/document.png" alt="Document window with sidebar and tools (dark)" width="49%">
+</p>
+
+| | Light | Dark |
+|---|---|---|
+| Welcome | [welcome](docs/screenshots/light/welcome.png) | [welcome](docs/screenshots/dark/welcome.png) |
+| Edit text | [edit-text](docs/screenshots/light/edit-text.png) | [edit-text](docs/screenshots/dark/edit-text.png) |
+| Redact | [redact](docs/screenshots/light/redact.png) | [redact](docs/screenshots/dark/redact.png) |
+| Save sheet | [save-sheet](docs/screenshots/light/save-sheet.png) | [save-sheet](docs/screenshots/dark/save-sheet.png) |
+| PDF Library | [library](docs/screenshots/light/library.png) | [library](docs/screenshots/dark/library.png) |
+| Write | [composer](docs/screenshots/light/composer.png) | [composer](docs/screenshots/dark/composer.png) |
+| Protect | [protect](docs/screenshots/light/protect.png) | [protect](docs/screenshots/dark/protect.png) |
+| Document Info | [document-info](docs/screenshots/light/document-info.png) | [document-info](docs/screenshots/dark/document-info.png) |
+
+## Build and test
+
+Requires macOS 26 or later, Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
-xcodegen generate
-xcodebuild -project Papyr.xcodeproj -scheme Papyr -configuration Release -derivedDataPath build build
-scripts/check.sh      # warning-free build + headless self-test (RESULT: GREEN/RED)
+scripts/check.sh      # xcodegen + warning-free Release build + headless self-test, prints RESULT: GREEN/RED
+scripts/media.sh      # regenerates docs/gifs and docs/screenshots from the app (needs Screen Recording for the terminal)
+scripts/bench.sh      # measures the numbers above, writes docs/BENCH.md
 ```
 
-Ad-hoc signing by default; put your own team in `Config/Local.xcconfig` (git-ignored).
+All three honour `PAPYR_BUILD_DIR` (default `build`). The self-test (`PAPYR_SELFTEST=1`) runs headless and covers fonts, import formats, editing, redaction, encryption, OCR and metadata. Demo and benchmark modes (`PAPYR_DEMO`, `PAPYR_BENCH`) only run with an isolated `CFFIXED_USER_HOME`, never take the keyboard focus and use generated files only. Ad-hoc signing by default; put your own team in `Config/Local.xcconfig` (git-ignored).
 
-## Roadmap
+## Limits and roadmap
 
-Cryptographic signing · stamps · form creation · page labels and bookmarks · batch actions.
+- Edited text covers the original instead of rewriting the content stream; use Redact when text must disappear.
+- Signatures are visual only; cryptographic (certificate) signing is planned.
+- Redacted pages are flattened images with an OCR text layer.
+- Saving very large files is bound by PDFKit's serialisation (about 1 s for 1500 pages).
+- Not yet: form creation, stamps, page labels, bookmarks editing, batch actions, German UI.
 
-MIT license.
+## License
+
+MIT, see [LICENSE](LICENSE). © 2026 ape97.

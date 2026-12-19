@@ -159,6 +159,7 @@ struct ComposerView: View {
             Button("Discard and Start Over", role: .destructive) { model.clear() }
         } message: { Text("The text in this window will be removed.") }
         .onDisappear { model.saveNow() }
+        .onReceive(NotificationCenter.default.publisher(for: .papyrDemoCreatePDF)) { _ in model.createPDF() }
     }
 }
 

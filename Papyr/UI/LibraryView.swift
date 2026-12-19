@@ -59,7 +59,7 @@ struct LibraryView: View {
     private var sidebar: some View {
         List(selection: Binding<Scope?>(get: { scope }, set: { scope = $0 ?? .all })) {
             Label("All PDFs", systemImage: "doc.on.doc").tag(Scope.all)
-            Label("Added in the Last 7 Days", systemImage: "clock.badge").tag(Scope.added)
+            Label("Added Last 7 Days", systemImage: "clock.badge").tag(Scope.added)
             Section("Folders") {
                 ForEach(derived.locations, id: \.name) { loc in
                     HStack { Label(loc.name, systemImage: "folder"); Spacer(); Text("\(loc.count)").font(.caption).foregroundStyle(.secondary) }

@@ -109,8 +109,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// No file dialog and no empty document at launch: the welcome window is the start screen.
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { Demo.prepare() }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if ProcessInfo.processInfo.environment["PAPYR_SELFTEST"] != nil { SelfTest.run() }
+        MainActor.assumeIsolated { Demo.start() }
         // Once a document window shows up the start screen has done its job.
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main) { note in
             guard let win = note.object as? NSWindow, NSDocumentController.shared.document(for: win) != nil else { return }

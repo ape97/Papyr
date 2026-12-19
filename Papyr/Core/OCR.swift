@@ -58,8 +58,8 @@ enum OCR {
         request.recognitionLevel = fast ? .fast : .accurate
         request.usesLanguageCorrection = true
         if !fast {
-            request.automaticallyDetectsLanguage = true
-            if !languages.isEmpty { request.recognitionLanguages = languages }
+            // Automatic language detection stalls the first request of a process for ~30 s (macOS 26/27): only without a list.
+            if languages.isEmpty { request.automaticallyDetectsLanguage = true } else { request.recognitionLanguages = languages }
         }
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do { try handler.perform([request]) } catch { return [] }

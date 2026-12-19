@@ -50,8 +50,12 @@ final class PDFLibrary {
         if let data = try? Data(contentsOf: cacheURL), let cached = try? JSONDecoder().decode([PDFItem].self, from: data) { items = cached }
     }
 
+    /// Demo and benchmark runs list fixed files instead of the Mac's own PDFs.
+    static var fixedItems: (() -> [PDFItem])?
+
     /// Starts (or resumes) the live query; called when the library window opens.
     func start() {
+        if let fixed = Self.fixedItems { items = fixed(); return }
         guard !started else { return }
         started = true
         query.predicate = NSPredicate(format: "kMDItemContentType == 'com.adobe.pdf'")
