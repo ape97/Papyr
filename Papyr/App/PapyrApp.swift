@@ -1,4 +1,5 @@
 import SwiftUI
+import PDFKit
 
 @main
 struct PapyrApp: App {
@@ -6,7 +7,7 @@ struct PapyrApp: App {
     @FocusedValue(\.workspace) private var ws
 
     var body: some Scene {
-        Window("Papyr", id: "welcome") { WelcomeView() }
+        Window("Welcome", id: "welcome") { WelcomeView() }
             .windowResizability(.contentSize)
         DocumentGroup(newDocument: { PDFFile() }) { config in
             ContentView(file: config.document, url: config.fileURL).id(ObjectIdentifier(config.document))
@@ -28,9 +29,27 @@ struct PapyrApp: App {
                 Button("Save…") { ws?.requestSave() }.keyboardShortcut("s", modifiers: .command).disabled(ws == nil)
             }
             CommandGroup(after: .importExport) {
+                Button("Share…") { if let ws { ShareActions.share(ws) } }.disabled(ws == nil)
                 Button("Insert Pages…") { if let ws { Actions.insertFile(ws, after: ws.currentPage) } }.disabled(ws == nil)
-                Button("Recognize Text (OCR)") { ws?.recognizeText() }.disabled(ws == nil)
+                Button("Recognize Text") { ws?.recognizeText() }.disabled(ws == nil)
                 Button("Save a Copy…") { if let ws { Actions.saveCopy(ws) } }.disabled(ws == nil)
+            }
+            CommandGroup(before: .toolbar) {
+                Button("Zoom In") { ws?.canvas?.zoomIn(nil) }.keyboardShortcut("+", modifiers: .command).disabled(ws == nil)
+                Button("Zoom Out") { ws?.canvas?.zoomOut(nil) }.keyboardShortcut("-", modifiers: .command).disabled(ws == nil)
+                Button("Actual Size") { ws?.canvas?.actualSize() }.keyboardShortcut("0", modifiers: .command).disabled(ws == nil)
+                Button("Zoom to Fit") { ws?.canvas?.zoomToFit() }.keyboardShortcut("9", modifiers: .command).disabled(ws == nil)
+                Divider()
+                Picker("Page Display", selection: Binding(get: { ws?.displayMode ?? .singlePageContinuous }, set: { ws?.displayMode = $0 })) {
+                    Text("Single Page").tag(PDFDisplayMode.singlePage)
+                    Text("Continuous").tag(PDFDisplayMode.singlePageContinuous)
+                    Text("Two Pages").tag(PDFDisplayMode.twoUp)
+                }.disabled(ws == nil)
+                Divider()
+                Button("Next Page") { ws?.canvas?.goToNextPage(nil) }.keyboardShortcut(.downArrow, modifiers: .command).disabled(ws == nil)
+                Button("Previous Page") { ws?.canvas?.goToPreviousPage(nil) }.keyboardShortcut(.upArrow, modifiers: .command).disabled(ws == nil)
+                Button("Go to Page…") { ws?.showGoToPage = true }.keyboardShortcut("g", modifiers: [.command, .option]).disabled(ws == nil)
+                Divider()
             }
             CommandGroup(after: .newItem) {
                 LibraryCommand()
@@ -40,7 +59,7 @@ struct PapyrApp: App {
                 Button("Make Papyr the Default PDF App") { Actions.makeDefaultPDFApp(ws) }
             }
         }
-        Window("Write", id: "composer") { ComposerView() }
+        Window("New Document", id: "composer") { ComposerView() }
             .defaultSize(width: 760, height: 860)
         Window("PDF Library", id: "library") { LibraryView() }
             .defaultSize(width: 900, height: 640)
@@ -60,7 +79,10 @@ extension PapyrApp {
 
 struct WelcomeCommand: View {
     @Environment(\.openWindow) private var openWindow
-    var body: some View { Button("Show Welcome Window") { openWindow(id: "welcome") }.keyboardShortcut("0", modifiers: .command) }
+    var body: some View {
+        Button("Show Welcome Window") { WelcomeState.userRequested = Date(); openWindow(id: "welcome") }
+            .keyboardShortcut("0", modifiers: [.command, .shift])
+    }
 }
 
 struct LibraryCommand: View {
@@ -90,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Once a document window shows up the start screen has done its job.
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main) { note in
             guard let win = note.object as? NSWindow, NSDocumentController.shared.document(for: win) != nil else { return }
-            NSApp.windows.filter { $0.identifier?.rawValue == "welcome" }.forEach { $0.close() }
+            MainActor.assumeIsolated { WelcomeState.closeAutoShown() }
         }
     }
 }

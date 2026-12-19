@@ -3,7 +3,7 @@ import PDFKit
 
 /// Opens Apple Pages files: exports through an installed Pages app, else uses the preview embedded in the package.
 enum PagesImporter {
-    static let exportTimeout: TimeInterval = 90
+    static let exportTimeout: TimeInterval = 60
 
     /// Pages files are zip packages (or directories); the data is written to a temp file for the tools.
     static func document(from data: Data) throws -> PDFDocument {
@@ -33,12 +33,36 @@ enum PagesImporter {
         return names.filter { $0.hasPrefix("Pages") && $0.hasSuffix(".app") }.sorted().first.map { root.appendingPathComponent($0) }
     }
 
+    /// The document is closed on every path: after the export and, via the error handler, when it fails.
     private static let script = [
         "on run argv",
         "tell application (item 1 of argv)",
+        "set theDoc to missing value",
+        "try",
         "set theDoc to open (POSIX file (item 2 of argv))",
         "export theDoc to (POSIX file (item 3 of argv)) as PDF",
         "close theDoc saving no",
+        "on error errText number errNum",
+        "try",
+        "if theDoc is not missing value then close theDoc saving no",
+        "end try",
+        "error errText number errNum",
+        "end try",
+        "end tell",
+        "end run",
+    ]
+
+    /// Cleanup after a timeout (the script was killed mid-way): closes any still-open document that is the input file.
+    private static let cleanupScript = [
+        "on run argv",
+        "tell application (item 1 of argv)",
+        "try",
+        "repeat with d in (documents as list)",
+        "try",
+        "if (POSIX path of (file of d as alias)) is (item 2 of argv) then close d saving no",
+        "end try",
+        "end repeat",
+        "end try",
         "end tell",
         "end run",
     ]
@@ -48,9 +72,11 @@ enum PagesImporter {
         var args: [String] = []
         for line in script { args += ["-e", line] }
         args += [app.path, input.path, output.path]
-        guard run("/usr/bin/osascript", args, timeout: exportTimeout) != nil,
-              let pdf = PDFDocument(url: output), pdf.pageCount > 0 else { return nil }
-        return pdf
+        if run("/usr/bin/osascript", args, timeout: exportTimeout) != nil, let pdf = PDFDocument(url: output), pdf.pageCount > 0 { return pdf }
+        var cleanup: [String] = []
+        for line in cleanupScript { cleanup += ["-e", line] }
+        _ = run("/usr/bin/osascript", cleanup + [app.path, input.path], timeout: 10)
+        return nil
     }
 
     // MARK: (b) / (c) embedded preview

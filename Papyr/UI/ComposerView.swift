@@ -24,6 +24,10 @@ struct ComposerDraft {
         for type in [NSAttributedString.DocumentType.rtfd, .rtf] {
             if let s = try? NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil) { return s }
         }
+        // Unreadable: keep the file for manual recovery instead of letting the next autosave overwrite it.
+        let corrupt = folder.appendingPathComponent("draft.corrupt.rtf")
+        try? FileManager.default.removeItem(at: corrupt)
+        try? FileManager.default.moveItem(at: file, to: corrupt)
         return nil
     }
 
@@ -49,6 +53,15 @@ final class ComposerModel {
     @ObservationIgnored let draft = ComposerDraft.standard
     var isEmpty = true
     var error: String?
+    @ObservationIgnored private var terminateObserver: NSObjectProtocol?
+
+    init() {
+        terminateObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveNow() }
+        }
+    }
+
+    deinit { if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) } }
 
     func textChanged() {
         isEmpty = (textView?.string ?? "").isEmpty
@@ -94,10 +107,12 @@ final class ComposerModel {
     func createPDF() {
         guard let storage = textView?.textStorage else { return }
         let doc = TextPaginator.document(from: storage)
+        // Own folder per document: equal names must never reuse (or show) an older file.
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Papyr", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let url = dir.appendingPathComponent(Self.fileName(for: storage.string) + ".pdf")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        guard doc.write(to: url) else { error = String(localized: "The PDF could not be created."); return }
+        guard doc.write(to: url) else { error = "Could not create the PDF."; return }
         saveNow()
         NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { [weak self] _, _, err in
             if let err { Task { @MainActor in self?.error = err.localizedDescription } }
@@ -114,6 +129,7 @@ final class ComposerModel {
 
 struct ComposerView: View {
     @State private var model = ComposerModel()
+    @State private var confirmNew = false
 
     var body: some View {
         ZStack {
@@ -127,7 +143,7 @@ struct ComposerView: View {
         .frame(minWidth: 640, minHeight: 480)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
-                Button("New", systemImage: "doc") { model.clear() }.disabled(model.isEmpty)
+                Button("New", systemImage: "doc") { confirmNew = true }.disabled(model.isEmpty).help("Start a new document")
                 Button("Open Text File…", systemImage: "folder") { model.openTextFile() }
             }
             ToolbarItem(placement: .primaryAction) {
@@ -136,9 +152,12 @@ struct ComposerView: View {
                     .keyboardShortcut(.return, modifiers: .command)
             }
         }
-        .alert("Error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+        .alert("Something Went Wrong", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(model.error ?? "") }
+        .confirmationDialog("Discard the current text?", isPresented: $confirmNew) {
+            Button("Discard and Start Over", role: .destructive) { model.clear() }
+        } message: { Text("The text in this window will be removed.") }
         .onDisappear { model.saveNow() }
     }
 }

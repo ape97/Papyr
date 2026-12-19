@@ -31,6 +31,10 @@ final class PDFFile: ReferenceFileDocument {
     var sourceURL: URL?
     /// Set when the file was converted from another format (a Save then asks for a PDF name).
     private(set) var convertedFrom: UTType?
+    /// The source was encrypted: saving re-encrypts it (AES-256) instead of writing it in the clear.
+    private(set) var wasEncrypted = false
+    /// Password the protected source was unlocked with. Memory only – never logged or persisted.
+    var unlockPassword: String?
 
     init() { pdf = Importer.blankDocument(); undoManager = history }
 
@@ -38,12 +42,23 @@ final class PDFFile: ReferenceFileDocument {
         guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
         pdf = try Importer.document(from: data, type: configuration.contentType)
         if !configuration.contentType.conforms(to: .pdf) { convertedFrom = configuration.contentType }
+        wasEncrypted = pdf.isEncrypted
         undoManager = history
     }
 
-    init(document: PDFDocument) { pdf = document; undoManager = history }
+    init(document: PDFDocument) { pdf = document; wasEncrypted = document.isEncrypted; undoManager = history }
 
-    func snapshot(contentType: UTType) throws -> Data {
+    func snapshot(contentType: UTType) throws -> Data { try saveData() }
+
+    /// Bytes to write. A protected source keeps its password (and the permissions it was opened with) but is
+    /// upgraded to AES-256; PDFKit alone would write RC4-128.
+    func saveData() throws -> Data {
+        if wasEncrypted {
+            // PDFKit folds form filling into "document changes", so modify rights are never carried over (no escalation).
+            let p: PDFEncryptor.Permissions = pdf.permissionsStatus == .owner ? .all
+                : .init(printing: pdf.allowsPrinting, copying: pdf.allowsCopying, modifying: false, annotating: pdf.allowsCommenting)
+            return try PDFEncryptor.encrypt(pdf, userPassword: unlockPassword ?? "", ownerPassword: nil, permissions: p)
+        }
         guard let data = pdf.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
         return data
     }
@@ -200,6 +215,11 @@ final class PDFFile: ReferenceFileDocument {
         return pairs.count
     }
 
+    /// Renders a page for redaction; replaceable so tests can simulate a failed render.
+    var redactionRender: (PDFPage, [CGRect], [PDFAnnotation], CGFloat) -> (CGImage, CGSize)? = {
+        Redactor.render($0, rects: $1, hiding: $2, dpi: $3)
+    }
+
     /// Burns all pending redaction marks in. Returns the number of pages rebuilt.
     @MainActor
     func applyRedactions(dpi: CGFloat = 300, recognize: Bool = true, progress: ((Double) -> Void)? = nil) async -> Int {
@@ -207,7 +227,7 @@ final class PDFFile: ReferenceFileDocument {
         var pairs: [(old: PDFPage, new: PDFPage)] = []
         for (n, item) in work.enumerated() {
             let rects = item.marks.map(\.bounds)
-            guard let (image, size) = Redactor.render(item.page, rects: rects, hiding: item.marks, dpi: dpi) else { continue }
+            guard let (image, size) = redactionRender(item.page, rects, item.marks, dpi) else { continue }
             var lines: [OCRLine] = []
             if recognize {
                 lines = await Task.detached(priority: .userInitiated) { OCR.recognize(image, pageSize: size) }.value
@@ -222,13 +242,14 @@ final class PDFFile: ReferenceFileDocument {
         return done
     }
 
-    /// Same as `applyRedactions` but blocking – used when saving, where every mark must be burned in before the bytes are written.
+    /// Same as `applyRedactions` but blocking – used when saving, where every mark must be burned in before the bytes
+    /// are written. Throws when a mark is left over (a page failed to render), so nothing unredacted gets saved.
     @discardableResult
-    func applyRedactionsNow(dpi: CGFloat = 300) -> Int {
+    func applyRedactionsNow(dpi: CGFloat = 300) throws -> Int {
         var pairs: [(old: PDFPage, new: PDFPage)] = []
         for item in Redactor.pending(in: pdf) {
             let rects = item.marks.map(\.bounds)
-            guard let (image, size) = Redactor.render(item.page, rects: rects, hiding: item.marks, dpi: dpi) else { continue }
+            guard let (image, size) = redactionRender(item.page, rects, item.marks, dpi) else { continue }
             var lines = OCR.recognize(image, pageSize: size)
             let boxes = rects.map { PageGeometry.toDisplay($0, on: item.page) }
             lines.removeAll { l in boxes.contains { $0.intersects(l.rect) } }
@@ -236,6 +257,8 @@ final class PDFFile: ReferenceFileDocument {
         }
         let done = replace(pairs, name: "Apply Redactions")
         if done > 0 { pdf.documentAttributes = [:] }
+        let left = Redactor.pending(in: pdf).count
+        if left > 0 { throw RedactionError(pages: left) }
         return done
     }
 
@@ -253,5 +276,12 @@ final class PDFFile: ReferenceFileDocument {
             progress?(Double(n + 1) / Double(todo.count))
         }
         return replace(pairs, name: "Recognize Text")
+    }
+}
+
+struct RedactionError: LocalizedError {
+    let pages: Int
+    var errorDescription: String? {
+        String(localized: "Redaction failed on \(pages) page(s), so nothing was saved. Try again, or remove the marks on those pages.")
     }
 }

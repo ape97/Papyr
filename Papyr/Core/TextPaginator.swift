@@ -21,8 +21,8 @@ enum TextPaginator {
         let area = CGSize(width: max(pageSize.width - 2 * margin, 1), height: max(pageSize.height - 2 * margin, 1))
         // Containers are added in doubling batches: adding them one by one re-lays the whole tail each time (quadratic).
         let total = layout.numberOfGlyphs
-        let maxPages = 5000
         var batch = 8
+        var lastLaidOut = -1
         func covered() -> Bool {
             total == 0 || layout.textContainer(forGlyphAt: total - 1, effectiveRange: nil, withoutAdditionalLayout: true) != nil
         }
@@ -33,7 +33,11 @@ enum TextPaginator {
                 layout.addTextContainer(container)
             }
             layout.ensureLayout(forGlyphRange: NSRange(location: 0, length: total))
-            if covered() || layout.textContainers.count >= maxPages { break }
+            if covered() { break }
+            // Zero progress (e.g. a glyph that fits no page) would loop forever: stop instead.
+            let laidOut = layout.textContainers.reduce(0) { $0 + layout.glyphRange(for: $1).length }
+            if laidOut == lastLaidOut { break }
+            lastLaidOut = laidOut
             batch = layout.textContainers.count
         }
         var containers = layout.textContainers

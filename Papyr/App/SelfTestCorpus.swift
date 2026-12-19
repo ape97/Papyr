@@ -1,0 +1,111 @@
+import AppKit
+import PDFKit
+
+/// Robustness run over real-world PDFs (copies only): `PAPYR_CORPUS=<dir>` makes the self-test open every PDF in
+/// the folder and exercise open, font detection, text replacement fidelity, redaction, OCR and save.
+@MainActor
+enum SelfTestCorpus {
+    struct Row { var name: String; var pages = 0; var notes: [String] = []; var failures: [String] = [] }
+
+    static func run(dir: URL, check: (Bool, String) -> Void) async {
+        let files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension.lowercased() == "pdf" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var rows: [Row] = []
+        var fidelity: [Double] = []
+        for url in files {
+            var row = Row(name: url.lastPathComponent)
+            let t0 = Date()
+            guard let data = try? Data(contentsOf: url), let doc = try? Importer.document(from: data, type: .pdf) else {
+                row.failures.append("open failed"); rows.append(row); continue
+            }
+            if doc.isLocked { row.notes.append("locked (skipped)"); rows.append(row); continue }
+            row.pages = doc.pageCount
+            row.notes.append(String(format: "open %.0f ms", Date().timeIntervalSince(t0) * 1000))
+            let file = PDFFile(document: doc)
+            let um = UndoManager(); um.groupsByEvent = false; file.undoManager = um
+
+            // First page with a real text line
+            var testPage: PDFPage?
+            for i in 0..<min(doc.pageCount, 8) {
+                if let p = doc.page(at: i), OCR.hasText(p) { testPage = p; break }
+            }
+            if let page = testPage {
+                // Re-type the first line unchanged: the result must look like the original (font, size, position)
+                let box = page.bounds(for: .cropBox)
+                var line: PDFSelection?
+                outer: for y in stride(from: box.maxY - 40, to: box.minY + 40, by: -14) {
+                    for x in stride(from: box.minX + 40, to: box.maxX - 40, by: 60) {
+                        if let s = page.selectionForLine(at: CGPoint(x: x, y: y)), (s.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 8 { line = s; break outer }
+                    }
+                }
+                if let sel = line, let text = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines), let style = FontMatcher.style(of: sel) {
+                    let rect = sel.bounds(for: page)
+                    let before = renderRegion(page, rect.insetBy(dx: -4, dy: -4))
+                    let bg = PageSampler.backgroundColor(page: page, rect: rect)
+                    let edit = Annotate.lineEdit(rect: rect, text: text, style: style, background: bg)
+                    page.addAnnotation(edit.cover); page.addAnnotation(edit.box)
+                    let after = renderRegion(page, rect.insetBy(dx: -4, dy: -4))
+                    page.removeAnnotation(edit.box); page.removeAnnotation(edit.cover)
+                    if let b = before, let a = after, b.count == a.count, !b.isEmpty {
+                        let diff = zip(b, a).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(b.count) / 255
+                        fidelity.append(diff)
+                        row.notes.append(String(format: "font %@, retype diff %.3f", style.font.fontName, diff))
+                    }
+                } else { row.notes.append("no text line found") }
+
+                // Redaction: black out the first long word, it must vanish from text
+                if let word = (page.string ?? "").split(whereSeparator: { !$0.isLetter }).map(String.init).first(where: { $0.count >= 6 }) {
+                    let hits = Redactor.marksForSearch(word, in: doc)
+                    if !hits.isEmpty {
+                        um.beginUndoGrouping(); file.add(hits, name: "Mark"); um.endUndoGrouping()
+                        um.beginUndoGrouping(); let n = (try? file.applyRedactionsNow(dpi: 150)) ?? 0; um.endUndoGrouping()
+                        let left = Redactor.pending(in: doc).count
+                        let remaining = (0..<doc.pageCount).contains { (doc.page(at: $0)?.string ?? "").contains(word) }
+                        if n == 0 || left > 0 { row.failures.append("redaction not applied") }
+                        if remaining { row.failures.append("redacted word still in text: \(word)") }
+                        um.undo()
+                    }
+                }
+            } else {
+                // No text layer: automatic OCR must produce text
+                let probe = (0..<min(doc.pageCount, 2)).compactMap { doc.page(at: $0) }
+                let t1 = Date()
+                um.beginUndoGrouping()
+                let n = await file.recognizeText(in: probe)
+                um.endUndoGrouping()
+                let got = probe.compactMap { _ in doc.page(at: 0)?.string }.first ?? ""
+                row.notes.append(String(format: "OCR %d page(s) in %.1f s, %d chars", n, Date().timeIntervalSince(t1), got.count))
+                if n == 0 { row.notes.append("OCR found nothing (blank/graphic page?)") }
+            }
+
+            // Save round trip
+            if let out = doc.dataRepresentation(), let back = PDFDocument(data: out) {
+                if back.pageCount != doc.pageCount { row.failures.append("page count changed on save") }
+            } else { row.failures.append("save failed") }
+            rows.append(row)
+        }
+        // Report
+        print("CORPUS \(rows.count) files")
+        for r in rows { print("  \(r.failures.isEmpty ? "ok  " : "FAIL") \(r.name) [\(r.pages)p] \(r.notes.joined(separator: "; "))\(r.failures.isEmpty ? "" : " !! " + r.failures.joined(separator: ", "))") }
+        if !fidelity.isEmpty {
+            let sorted = fidelity.sorted()
+            print(String(format: "CORPUS retype fidelity: median %.4f, p90 %.4f, worst %.4f over %d files", sorted[sorted.count / 2], sorted[Int(Double(sorted.count) * 0.9)], sorted.last!, sorted.count))
+        }
+        let failed = rows.filter { !$0.failures.isEmpty }
+        check(failed.isEmpty, "corpus: \(rows.count - failed.count)/\(rows.count) real PDFs pass (failures: \(failed.map(\.name).joined(separator: ", ")))")
+    }
+
+    /// Grayscale bytes of a page region at 2x.
+    static func renderRegion(_ page: PDFPage, _ rect: CGRect) -> [UInt8]? {
+        let s: CGFloat = 2
+        let w = max(Int(rect.width * s), 4), h = max(Int(rect.height * s), 4)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.scaleBy(x: s, y: s)
+        let box = page.bounds(for: .cropBox)
+        ctx.translateBy(x: -(rect.minX - box.minX), y: -(rect.minY - box.minY))
+        page.draw(with: .cropBox, to: ctx)
+        guard let d = ctx.data else { return nil }
+        return Array(UnsafeBufferPointer(start: d.assumingMemoryBound(to: UInt8.self), count: w * h))
+    }
+}

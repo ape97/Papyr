@@ -6,8 +6,28 @@ import UniformTypeIdentifiers
 struct SidebarView: View {
     @Bindable var ws: Workspace
 
+    private var hasOutline: Bool { (ws.file.pdf.outlineRoot?.numberOfChildren ?? 0) > 0 }
+
     var body: some View {
         let _ = ws.pagesRevision
+        Group {
+            if ws.sidebarMode == .outline && hasOutline { OutlineList(ws: ws) } else { pageList }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if hasOutline {
+                Picker("Sidebar", selection: $ws.sidebarMode) {
+                    Text("Pages").tag(SidebarMode.pages)
+                    Text("Outline").tag(SidebarMode.outline)
+                }
+                .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 10).padding(.vertical, 6)
+            }
+        }
+        .onDrop(of: DropHandler.types, isTargeted: nil) { providers in
+            DropHandler.handle(ws, providers: providers, at: nil, imagesAsPages: true)
+        }
+    }
+
+    private var pageList: some View {
         List(selection: $ws.selectedPages) {
             ForEach(Array(ws.pages.enumerated()), id: \.element) { index, page in
                 PageRow(ws: ws, page: page, index: index)
@@ -32,7 +52,7 @@ struct SidebarView: View {
         Button("Rotate Right", systemImage: "rotate.right") { ws.file.rotate(targets, by: 90) }
         Divider()
         Button("Insert Blank Page After", systemImage: "doc.badge.plus") { ws.file.insertBlank(after: ws.file.pdf.index(for: page)) }
-        Button("Insert Pages From File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: ws.file.pdf.index(for: page)) }
+        Button("Insert Pages from File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: ws.file.pdf.index(for: page)) }
         Button("Duplicate", systemImage: "plus.square.on.square") { ws.file.duplicate(targets) }
         Button("Extract to New PDF…", systemImage: "square.and.arrow.up") { Actions.extract(ws, pages: targets) }
         Divider()

@@ -16,19 +16,19 @@ struct SaveSheet: View {
             Text("Save changes to “\(name)”?").font(.headline)
             if SaveService.hasSource(file) {
                 Picker("", selection: $choice) {
-                    if SaveService.canOverwrite(file) { Text("Overwrite the original").tag(SaveChoice.overwrite) }
-                    Text("Save a copy next to the original").tag(SaveChoice.copyNext)
-                    Text("Save a copy somewhere else…").tag(SaveChoice.copyElsewhere)
+                    if SaveService.canOverwrite(file) { Text("Overwrite Original").tag(SaveChoice.overwrite) }
+                    Text("Save Copy Next to Original").tag(SaveChoice.copyNext)
+                    Text("Save Copy Elsewhere…").tag(SaveChoice.copyElsewhere)
                 }
                 .pickerStyle(.radioGroup).labelsHidden()
                 if choice == .copyNext, let src = file.sourceURL {
                     Text("→ \(SaveService.copyURL(for: src, in: src.deletingLastPathComponent()).lastPathComponent)").font(.callout).foregroundStyle(.secondary)
                 }
             } else {
-                Text("You will choose a name and place next.").font(.callout).foregroundStyle(.secondary)
+                Text("You'll choose a name and location next.").font(.callout).foregroundStyle(.secondary)
             }
             if ws.redactionCount > 0 {
-                Label("\(ws.redactionCount) redaction mark(s) will be applied for good while saving.", systemImage: "checkmark.shield")
+                Label("\(plural(ws.redactionCount, "redaction mark")) will be applied permanently when you save.", systemImage: "checkmark.shield")
                     .font(.callout).foregroundStyle(.red)
             }
             if let failure { Text(failure).font(.callout).foregroundStyle(.red) }
@@ -99,6 +99,8 @@ struct WindowGuard: NSViewRepresentable {
 
     func updateNSView(_ v: NSView, context: Context) {
         v.window?.isDocumentEdited = ws.dirty
+        // Proxy icon in the title bar: lets the file be dragged out of the window.
+        if let window = v.window, window.representedURL == nil, let url = ws.file.sourceURL, !SaveService.isTemporary(url) { window.representedURL = url }
         if ws.window == nil { install(on: v.window) }
     }
 

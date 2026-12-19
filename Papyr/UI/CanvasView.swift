@@ -54,6 +54,7 @@ final class CanvasView: PDFView {
 
     func toolChanged() {
         commitEditor()
+        workspace?.placingDate = false
         if workspace?.tool != .browse { select(nil) }
         window?.invalidateCursorRects(for: self)
     }
@@ -98,10 +99,15 @@ final class CanvasView: PDFView {
     // MARK: Mouse
 
     override func mouseDown(with event: NSEvent) {
+        let viewPoint = convert(event.locationInWindow, from: nil)
+        // Form fields work with every tool: PDFKit handles the click and keeps the keyboard focus in the field.
+        if let page = page(for: viewPoint, nearest: false), page.annotation(at: convert(viewPoint, to: page))?.type == "Widget" {
+            commitEditor()
+            return super.mouseDown(with: event)
+        }
         window?.makeFirstResponder(self)
         commitEditor()
         guard let ws = workspace, let file else { return super.mouseDown(with: event) }
-        let viewPoint = convert(event.locationInWindow, from: nil)
         guard let page = page(for: viewPoint, nearest: false) else { select(nil); return super.mouseDown(with: event) }
         let p = convert(viewPoint, to: page)
         dragPage = page
@@ -128,6 +134,7 @@ final class CanvasView: PDFView {
         case .shape, .crop:
             drag = .rect(start: p, current: p)
         case .sign:
+            if ws.placingDate { placeDate(at: p, on: page); return }
             if let item = ws.selectedSignature, let image = SignatureStore.shared.image(for: item) {
                 place(Annotate.imageStamp(image, center: p, width: 170), on: page, name: String(localized: "Sign"))
             } else { ws.showSignatureSheet = true }
@@ -205,8 +212,7 @@ final class CanvasView: PDFView {
         switch ws.tool {
         case .shape:
             guard hypot(r.width, r.height) > 4 else { return }
-            let fill: NSColor? = nil
-            file.add(Annotate.shape(ws.shape, from: start, to: end, color: ws.color, width: ws.lineWidth, fill: fill), to: page, name: String(localized: "Add Shape"))
+            file.add(Annotate.shape(ws.shape, from: start, to: end, color: ws.color, width: ws.lineWidth, fill: shapeFill(ws)), to: page, name: String(localized: "Add Shape"))
         case .redact:
             guard r.width > 3, r.height > 3 else { return }
             file.add(Annotate.redactionMark(r), to: page, name: String(localized: "Mark for Redaction"))
@@ -216,6 +222,38 @@ final class CanvasView: PDFView {
             ws.tool = .browse
         default: break
         }
+    }
+
+    private func shapeFill(_ ws: Workspace) -> NSColor? {
+        ws.shapeFill ? ws.color.withAlphaComponent(ws.fillOpacity) : nil
+    }
+
+    // MARK: Date
+
+    /// Today's date (system short format) as text in the font of the surrounding page text.
+    private func placeDate(at p: CGPoint, on page: PDFPage) {
+        guard let ws = workspace, let file else { return }
+        ws.placingDate = false
+        var style = FontMatcher.style(near: p, on: page) ?? FontMatcher.fallback
+        if let f = ws.fontOverride { style.font = f }
+        let text = Date().formatted(date: .numeric, time: .omitted)
+        let h = Annotate.measure(text, font: style.font, width: nil).height
+        let box = Annotate.textBox(text, origin: CGPoint(x: p.x, y: p.y - h), font: style.font, color: style.color)
+        file.add(box, to: page, name: "Add Date")
+        ws.tool = .browse
+        select((box, page))
+    }
+
+    // MARK: View commands
+
+    func zoomToFit() { autoScales = true }
+    func actualSize() { autoScales = false; scaleFactor = 1 }
+
+    /// Converts a point of a top-left-origin SwiftUI overlay into this view's coordinates, then to the page under it.
+    func pagePoint(fromTopLeft p: CGPoint) -> (page: PDFPage, point: CGPoint)? {
+        let v = isFlipped ? p : CGPoint(x: p.x, y: bounds.height - p.y)
+        guard let page = page(for: v, nearest: true) else { return nil }
+        return (page, convert(v, to: page))
     }
 
     // MARK: Markup on a text selection
@@ -414,7 +452,7 @@ final class CanvasView: PDFView {
                     context.setBlendMode(.clear); context.fill(r); context.setBlendMode(.normal)
                     context.setStrokeColor(NSColor.white.cgColor); context.setLineWidth(1.5 * k); context.stroke(r)
                 default:
-                    let a = Annotate.shape(ws.shape, from: s, to: c, color: ws.color, width: ws.lineWidth, fill: nil)
+                    let a = Annotate.shape(ws.shape, from: s, to: c, color: ws.color, width: ws.lineWidth, fill: shapeFill(ws))
                     a.draw(with: .cropBox, in: context)
                 }
             default: break

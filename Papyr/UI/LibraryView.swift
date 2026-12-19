@@ -13,23 +13,29 @@ struct LibraryView: View {
     enum Scope: Hashable { case all, added, folder(String) }
     enum TopRow: Hashable { case opened, added }
 
-    private var scoped: [PDFItem] {
+    /// Derived lists, rebuilt only when their inputs change (not on every body evaluation).
+    private struct Derived {
+        var locations: [(name: String, count: Int)] = []
+        var shown: [PDFItem] = []
+        var recent: [PDFItem] = []
+    }
+    @State private var derived = Derived()
+
+    private func rebuild() {
+        let items = library.items
+        let scoped: [PDFItem]
         switch scope {
-        case .all: library.items
-        case .added: library.items.filter { ($0.added ?? .distantPast) > Date().addingTimeInterval(-7 * 86400) }
-        case .folder(let f): library.items.filter { $0.location == f }
+        case .all: scoped = items
+        case .added: scoped = items.filter { ($0.added ?? .distantPast) > Date().addingTimeInterval(-7 * 86400) }
+        case .folder(let f): scoped = items.filter { $0.location == f }
         }
-    }
-
-    private var locations: [(name: String, count: Int)] {
-        Dictionary(grouping: library.items, by: \.location).map { ($0.key, $0.value.count) }
-            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
-    }
-
-    private var shown: [PDFItem] {
         let q = filter.trimmingCharacters(in: .whitespaces)
         let base = q.isEmpty ? scoped : scoped.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }
-        return base.sorted(using: sortOrder)
+        derived = Derived(
+            locations: Dictionary(grouping: items, by: \.location).map { ($0.key, $0.value.count) }
+                .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name },
+            shown: base.sorted(using: sortOrder),
+            recent: topRow == .opened ? library.recent() : library.recentlyAdded())
     }
 
     var body: some View {
@@ -40,7 +46,13 @@ struct LibraryView: View {
         }
         .searchable(text: $filter, prompt: Text("Filter"))
         .frame(minWidth: 900, minHeight: 500)
-        .task { library.start() }
+        .onAppear { library.start(); rebuild() }
+        .onDisappear { library.stop() }
+        .onChange(of: library.items) { rebuild() }
+        .onChange(of: scope) { rebuild() }
+        .onChange(of: filter) { rebuild() }
+        .onChange(of: sortOrder) { rebuild() }
+        .onChange(of: topRow) { rebuild() }
         .navigationTitle(Text("PDF Library"))
     }
 
@@ -49,7 +61,7 @@ struct LibraryView: View {
             Label("All PDFs", systemImage: "doc.on.doc").tag(Scope.all)
             Label("Added in the Last 7 Days", systemImage: "clock.badge").tag(Scope.added)
             Section("Folders") {
-                ForEach(locations, id: \.name) { loc in
+                ForEach(derived.locations, id: \.name) { loc in
                     HStack { Label(loc.name, systemImage: "folder"); Spacer(); Text("\(loc.count)").font(.caption).foregroundStyle(.secondary) }
                         .tag(Scope.folder(loc.name))
                 }
@@ -61,7 +73,7 @@ struct LibraryView: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            let recent = topRow == .opened ? library.recent() : library.recentlyAdded()
+            let recent = derived.recent
             if filter.isEmpty, scope == .all, !recent.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Picker("", selection: $topRow) { Text("Recently Opened").tag(TopRow.opened); Text("Recently Added").tag(TopRow.added) }
@@ -73,7 +85,7 @@ struct LibraryView: View {
                 .padding(.vertical, 12)
                 Divider()
             }
-            Table(shown, selection: $selection, sortOrder: $sortOrder) {
+            Table(derived.shown, selection: $selection, sortOrder: $sortOrder) {
                 TableColumn("Name", value: \.name) { item in
                     HStack(spacing: 8) {
                         Thumb(url: item.url, size: CGSize(width: 30, height: 40))
@@ -100,7 +112,7 @@ struct LibraryView: View {
                 Toggle("Include system and app PDFs", isOn: $library.includeSystem).toggleStyle(.checkbox).controlSize(.small)
                 Spacer()
                 if library.isGathering { ProgressView().controlSize(.small); Text("Searching…").font(.caption).foregroundStyle(.secondary) }
-                Text("\(shown.count) PDFs").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                Text(plural(derived.shown.count, "PDF")).font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
             .padding(.horizontal, 14).padding(.vertical, 7)
         }

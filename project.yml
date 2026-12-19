@@ -5,7 +5,7 @@ options:
     macOS: "26.0"
   createIntermediateGroups: true
   developmentLanguage: en
-  knownRegions: [en, de]
+  knownRegions: [en]
 configFiles:
   Debug: Config/Signing.xcconfig
   Release: Config/Signing.xcconfig
@@ -32,7 +32,8 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         NSHumanReadableCopyright: © 2026 ape97
         NSSupportsAutomaticTermination: false
-        CFBundleLocalizations: [en, de]
+        CFBundleLocalizations: [en]
+        NSAppleEventsUsageDescription: Papyr asks Pages to convert Pages documents to PDF when you open them.
         CFBundleDocumentTypes:
           - CFBundleTypeName: PDF Document
             CFBundleTypeRole: Editor

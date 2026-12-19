@@ -17,10 +17,10 @@ struct PDFItem: Identifiable, Codable, Hashable {
     /// Coarse location used by the library's folder list ("Downloads", "iCloud Drive" …).
     var location: String {
         let home = NSHomeDirectory() + "/"
-        guard path.hasPrefix(home) else { return "Other volumes" }
+        guard path.hasPrefix(home) else { return "Other Volumes" }
         let parts = path.dropFirst(home.count).split(separator: "/").map(String.init)
         if parts.count > 1, parts[0] == "Library", parts[1] == "Mobile Documents" {
-            return parts.count > 2 && parts[2] == "com~apple~CloudDocs" ? "iCloud Drive" : "iCloud (apps)"
+            return parts.count > 2 && parts[2] == "com~apple~CloudDocs" ? "iCloud Drive" : "iCloud Apps"
         }
         if parts.count <= 1 { return "Home" }
         return parts[0]
@@ -41,6 +41,7 @@ final class PDFLibrary {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private let cacheURL: URL
+    @ObservationIgnored private var reloadTask: Task<Void, Never>?
 
     init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Papyr", isDirectory: true)
@@ -49,6 +50,7 @@ final class PDFLibrary {
         if let data = try? Data(contentsOf: cacheURL), let cached = try? JSONDecoder().decode([PDFItem].self, from: data) { items = cached }
     }
 
+    /// Starts (or resumes) the live query; called when the library window opens.
     func start() {
         guard !started else { return }
         started = true
@@ -57,10 +59,21 @@ final class PDFLibrary {
         let nc = NotificationCenter.default
         for name in [NSNotification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
             observers.append(nc.addObserver(forName: name, object: query, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.reload() }
+                MainActor.assumeIsolated { self?.scheduleReload() }
             })
         }
         restart()
+    }
+
+    /// Stops the Spotlight query (library window closed); `start()` resumes it.
+    func stop() {
+        guard started else { return }
+        started = false
+        reloadTask?.cancel()
+        query.stop()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        isGathering = false
     }
 
     func restart() {
@@ -69,6 +82,15 @@ final class PDFLibrary {
         query.searchScopes = includeSystem ? [NSMetadataQueryLocalComputerScope] : [NSMetadataQueryUserHomeScope]
         isGathering = true
         query.start()
+    }
+
+    /// Spotlight can report in bursts: collapse them into one reload per second.
+    private func scheduleReload() {
+        reloadTask?.cancel()
+        reloadTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { self?.reload() }
+        }
     }
 
     private func reload() {
@@ -86,18 +108,23 @@ final class PDFLibrary {
         }
         isGathering = false
         items = Array(byPath.values)
-        if let data = try? JSONEncoder().encode(items) { try? data.write(to: cacheURL, options: .atomic) }
+        let snapshot = items, url = cacheURL
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: url, options: .atomic) }
+        }
     }
 
     /// Hides caches, app bundles, build output and other files nobody opens on purpose.
     nonisolated static func isRelevant(_ path: String, includeSystem: Bool) -> Bool {
-        let always = ["/.Trash/", "/Library/Caches/", "/node_modules/", "/DerivedData/", "/.git/"]
+        let always = ["/.Trash/", "/Library/Caches/", "/node_modules/", "/DerivedData/", "/.build/", "/.git/"]
         if always.contains(where: { path.contains($0) }) { return false }
         if includeSystem { return true }
         let noise = ["/Library/Containers/", "/Library/Group Containers/", "/Library/Application Support/", "/Library/Developer/",
-                     "/Library/Mail/", "/Library/Logs/", "/Library/Saved Application State/", ".app/", "/build/", "/.build/", "/site-packages/", "/.venv/"]
+                     "/Library/Mail/", "/Library/Logs/", "/Library/Saved Application State/", ".app/", "/site-packages/", "/.venv/"]
         if noise.contains(where: { path.contains($0) }) { return false }
-        if path.contains("/Library/"), !path.contains("/Library/Mobile Documents/") { return false }
+        // Only the real ~/Library is skipped (iCloud Drive lives in it); a folder that is merely named "Library" stays.
+        let homeLibrary = NSHomeDirectory() + "/Library/"
+        if path.hasPrefix(homeLibrary), !path.hasPrefix(homeLibrary + "Mobile Documents/") { return false }
         return true
     }
 

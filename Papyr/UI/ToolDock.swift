@@ -33,6 +33,7 @@ struct ToolDock: View {
     }
 }
 
+private let paletteNames = ["Yellow", "Green", "Pink", "Blue", "Orange", "Red", "Black"]
 private let palette: [NSColor] = [
     NSColor(srgbRed: 1, green: 0.86, blue: 0.2, alpha: 1), NSColor(srgbRed: 0.35, green: 0.85, blue: 0.4, alpha: 1),
     NSColor(srgbRed: 1, green: 0.45, blue: 0.7, alpha: 1), NSColor(srgbRed: 0.3, green: 0.6, blue: 1, alpha: 1),
@@ -61,7 +62,7 @@ struct ContextBar: View {
                         }), in: 5...96) { EmptyView() }.labelsHidden()
                         if ws.fontOverride != nil { Button("Auto") { ws.fontOverride = nil }.buttonStyle(.borderless) }
                     } else {
-                        Text("Click text to edit it, or empty space to type new text in the page's own font.").font(.callout).foregroundStyle(.secondary)
+                        Text("Click text to edit it, or click empty space to add text in the page's font.").font(.callout).foregroundStyle(.secondary)
                     }
                 }
             case .markup:
@@ -75,27 +76,34 @@ struct ContextBar: View {
             case .shape:
                 bar {
                     Picker("", selection: $ws.shape) {
-                        Image(systemName: "rectangle").tag(Shape.rectangle); Image(systemName: "circle").tag(Shape.ellipse)
-                        Image(systemName: "line.diagonal").tag(Shape.line); Image(systemName: "arrow.up.right").tag(Shape.arrow)
+                        Image(systemName: "rectangle").accessibilityLabel("Rectangle").tag(Shape.rectangle)
+                        Image(systemName: "circle").accessibilityLabel("Ellipse").tag(Shape.ellipse)
+                        Image(systemName: "line.diagonal").accessibilityLabel("Line").tag(Shape.line)
+                        Image(systemName: "arrow.up.right").accessibilityLabel("Arrow").tag(Shape.arrow)
                     }.pickerStyle(.segmented).frame(width: 150).labelsHidden()
                     swatches; Slider(value: $ws.lineWidth, in: 1...12).frame(width: 80)
+                    Toggle(isOn: $ws.shapeFill) { Image(systemName: "paintbucket") }.toggleStyle(.button).controlSize(.small)
+                        .help("Fill the shape").accessibilityLabel("Fill")
+                    if ws.shapeFill {
+                        Slider(value: $ws.fillOpacity, in: 0.2...1).frame(width: 70).help("Fill opacity").accessibilityLabel("Fill Opacity")
+                    }
                 }
             case .sign:
                 bar { signatures }
             case .image:
                 bar {
                     Button("Choose Image…", systemImage: "photo.badge.plus") { ws.canvas?.pickImage() }
-                    Text("or paste / drop one").font(.callout).foregroundStyle(.secondary)
+                    Text("or paste or drop one").font(.callout).foregroundStyle(.secondary)
                 }
             case .redact:
                 RedactBar(ws: ws)
             case .crop:
                 bar {
-                    Text("Drag the area to keep").font(.callout).foregroundStyle(.secondary)
-                    Toggle("All pages", isOn: $ws.cropAllPages).toggleStyle(.switch).controlSize(.small)
+                    Text("Drag to select the area to keep.").font(.callout).foregroundStyle(.secondary)
+                    Toggle("All Pages", isOn: $ws.cropAllPages).toggleStyle(.switch).controlSize(.small)
                 }
             case .note:
-                bar { Text("Click where the note belongs.").font(.callout).foregroundStyle(.secondary) }
+                bar { Text("Click to place a note.").font(.callout).foregroundStyle(.secondary) }
             }
         }
         .transition(.scale(scale: 0.96).combined(with: .opacity))
@@ -115,6 +123,7 @@ struct ContextBar: View {
                     .overlay(Circle().strokeBorder(.white.opacity(0.9), lineWidth: sameColor(c, ws.color) ? 2.5 : 0))
                     .overlay(Circle().strokeBorder(.black.opacity(0.15), lineWidth: 0.5))
                     .onTapGesture { ws.color = c }
+                    .accessibilityLabel(paletteNames[i]).accessibilityAddTraits(.isButton)
             }
         }
     }
@@ -133,11 +142,15 @@ struct ContextBar: View {
                         .padding(6)
                         .background(RoundedRectangle(cornerRadius: 8).fill(ws.selectedSignature == item ? Color.accentColor.opacity(0.25) : .clear))
                         .onTapGesture { ws.selectedSignature = item }
+                        .accessibilityLabel(item.label).accessibilityAddTraits(.isButton)
                         .contextMenu { Button("Remove", role: .destructive) { SignatureStore.shared.remove(item); if ws.selectedSignature == item { ws.selectedSignature = nil } } }
                 }
             }
-            Button("New…", systemImage: "plus") { ws.showSignatureSheet = true }
-            if ws.selectedSignature != nil { Text("Click the page to place it").font(.callout).foregroundStyle(.secondary) }
+            Button("Add Signature…", systemImage: "plus") { ws.showSignatureSheet = true }
+            Button("Date", systemImage: "calendar") { ws.placingDate = true }
+                .help("Place today's date with the next click")
+            if ws.placingDate { Text("Click the page to place the date.").font(.callout).foregroundStyle(.secondary) }
+            else if ws.selectedSignature != nil { Text("Click the page to place it.").font(.callout).foregroundStyle(.secondary) }
         }
     }
 }
@@ -148,23 +161,23 @@ private struct RedactBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            TextField("Find & mark…", text: $term).textFieldStyle(.roundedBorder).frame(width: 140)
+            TextField("Find text to redact", text: $term).textFieldStyle(.roundedBorder).frame(width: 140)
                 .onSubmit { ws.redactSearch(term) }
             Button("Mark Selection") { ws.redactSelection() }
             if ws.redactionCount > 0 {
-                Button("Clear") { ws.clearMarks() }
-                Button("Redact \(ws.redactionCount) for good", systemImage: "checkmark.shield") { ws.showAreYouSure = true }
+                Button("Clear Marks") { ws.clearMarks() }
+                Button("Apply \(plural(ws.redactionCount, "Redaction"))…", systemImage: "checkmark.shield") { ws.showAreYouSure = true }
                     .buttonStyle(.borderedProminent).tint(.red)
             } else {
-                Text("Drag over what to black out").font(.callout).foregroundStyle(.secondary)
+                Text("Drag over content to redact.").font(.callout).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .glassEffect(.regular, in: .capsule)
-        .confirmationDialog("Redact permanently?", isPresented: $ws.showAreYouSure) {
+        .confirmationDialog("Redact Permanently?", isPresented: $ws.showAreYouSure) {
             Button("Redact Permanently", role: .destructive) { ws.applyRedactions() }
         } message: {
-            Text("The marked areas are removed from the file – text, images and graphics underneath cannot be recovered. Affected pages become flat images (text is re-recognized).")
+            Text("The marked areas are removed from the file for good: text, images and graphics underneath cannot be recovered. Affected pages become flat images and their text is recognized again.")
         }
     }
 }

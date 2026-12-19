@@ -6,8 +6,8 @@ struct ContentView: View {
     let file: PDFFile
     @State private var ws: Workspace
     @State private var sidebar = NavigationSplitViewVisibility.all
-    @State private var password = ""
     @State private var passwordTry = ""
+    @State private var unlockFailed = false
     @Environment(\.openWindow) private var openWindow
 
     init(file: PDFFile, url: URL?) {
@@ -30,6 +30,8 @@ struct ContentView: View {
             ZStack(alignment: .bottom) {
                 PDFViewRepresentable(workspace: ws)
                 ToolDock(ws: ws).padding(.bottom, 16)
+                PageChip(ws: ws).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(16)
+                if ws.hasForm && ws.tool == .browse { FormHint().frame(maxHeight: .infinity, alignment: .top).padding(.top, 12) }
                 if let busy = ws.busy { busyOverlay(busy) }
                 if let toast = ws.toast {
                     Text(toast).padding(.horizontal, 16).padding(.vertical, 9).glassEffect(.regular, in: .capsule)
@@ -38,7 +40,9 @@ struct ContentView: View {
             }
             .animation(.snappy(duration: 0.25), value: ws.tool)
             .animation(.snappy(duration: 0.25), value: ws.toast)
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers in handleDrop(providers) }
+            .onDrop(of: DropHandler.types, isTargeted: nil) { providers, location in
+                DropHandler.handle(ws, providers: providers, at: location, imagesAsPages: false)
+            }
         }
         .toolbar { toolbar }
         .searchable(text: $ws.searchText, placement: .toolbar, prompt: Text("Search"))
@@ -46,44 +50,78 @@ struct ContentView: View {
         .onChange(of: ws.searchText) { _, new in if new.isEmpty { ws.runSearch() } }
         .focusedSceneValue(\.workspace, ws)
         .sheet(isPresented: $ws.showSignatureSheet) { SignatureSheet(ws: ws) }
-        .sheet(isPresented: $ws.showPasswordSheet) { passwordSheet }
+        .sheet(isPresented: $ws.showGoToPage) { GoToPageSheet(ws: ws) }
+        .sheet(isPresented: $ws.showPasswordSheet) { ProtectSheet(ws: ws) }
         .background(WindowGuard(ws: ws))
         .sheet(isPresented: $ws.showSaveSheet) { SaveSheet(ws: ws) }
         .onAppear {
             ws.refreshRedactionCount()
             if ProcessInfo.processInfo.environment["PAPYR_LIBRARY"] != nil { openWindow(id: "library") }   // snapshot hook
         }
-        .navigationTitle(file.convertedFrom == nil ? "" : String(localized: "Converted – save as PDF"))
+        .navigationTitle(file.convertedFrom == nil ? "" : String(localized: "Converted – Save as PDF"))
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Menu {
+                Button("New Document", systemImage: "square.and.pencil") { openWindow(id: "composer") }
+                Button("Open…", systemImage: "folder") { WelcomeView.openPanel(types: PDFFile.readableContentTypes) }
+            } label: { Label("New or Open", systemImage: "plus") }
+                .help("Create or open a document").accessibilityLabel("New or Open")
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button { PapyrApp.undo(ws, redo: false) } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+                .disabled(!ws.canUndo).help("Undo").accessibilityLabel("Undo")
+            Button { PapyrApp.undo(ws, redo: true) } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+                .disabled(!ws.canRedo).help("Redo").accessibilityLabel("Redo")
+        }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItemGroup(placement: .primaryAction) {
             Button { openWindow(id: "library") } label: { Label("PDF Library", systemImage: "square.grid.2x2") }
-                .help("All PDFs on this Mac")
+                .help("Open the PDF Library").accessibilityLabel("PDF Library")
             Menu {
                 Button("Blank Page", systemImage: "doc") { file.insertBlank(after: ws.currentPage) }
-                Button("From File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: ws.currentPage) }
+                Button("Pages from File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: ws.currentPage) }
             } label: { Label("Add Pages", systemImage: "plus.rectangle.on.rectangle") }
+                .help("Add pages").accessibilityLabel("Add Pages")
             Button { ws.recognizeText() } label: { Label("Recognize Text", systemImage: "text.viewfinder") }
-                .help("Recognize text (OCR) – makes scans searchable")
+                .help("Recognize text to make scans searchable").accessibilityLabel("Recognize Text")
+        }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItemGroup(placement: .primaryAction) {
             Menu {
-                Button("Zoom to Fit") { ws.canvas?.autoScales = true }
-                Button("Actual Size") { ws.canvas?.autoScales = false; ws.canvas?.scaleFactor = 1 }
+                Button("Zoom to Fit") { ws.canvas?.zoomToFit() }
+                Button("Actual Size") { ws.canvas?.actualSize() }
                 Button("Zoom In") { ws.canvas?.zoomIn(nil) }
                 Button("Zoom Out") { ws.canvas?.zoomOut(nil) }
+                Divider()
+                Button("Go to Page…") { ws.showGoToPage = true }
             } label: { Label("Zoom", systemImage: "plus.magnifyingglass") }
+                .help("Zoom and navigate").accessibilityLabel("Zoom")
             Menu {
+                Button("Share…", systemImage: "square.and.arrow.up") { ShareActions.share(ws) }
+                Divider()
                 Button("Save a Copy…", systemImage: "doc.badge.arrow.up") { Actions.saveCopy(ws) }
                 Button("Save with Password…", systemImage: "lock") { ws.showPasswordSheet = true }
+                Button("Save Reduced Copy…", systemImage: "arrow.down.right.and.arrow.up.left") { ShareActions.saveReducedCopy(ws) }
                 Button("Export Pages as Images…", systemImage: "photo.on.rectangle") { Actions.exportImages(ws, pages: ws.pages) }
                 Button("Print…", systemImage: "printer") { Actions.print(ws) }
             } label: { Label("Share", systemImage: "square.and.arrow.up") }
+                .help("Share, export or print").accessibilityLabel("Share")
+        }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItem(placement: .primaryAction) {
+            Button("Save") { ws.requestSave() }
+                .buttonStyle(.borderedProminent)
+                .disabled(!ws.dirty).help("Save changes").accessibilityLabel("Save")
         }
         ToolbarItem(placement: .navigation) {
             if !ws.matches.isEmpty {
                 HStack(spacing: 4) {
                     Button { ws.nextMatch(-1) } label: { Image(systemName: "chevron.up") }
+                        .help("Previous Match").accessibilityLabel("Previous Match")
                     Button { ws.nextMatch(1) } label: { Image(systemName: "chevron.down") }
+                        .help("Next Match").accessibilityLabel("Next Match")
                     Text("\(ws.matchIndex + 1)/\(ws.matches.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
@@ -104,40 +142,21 @@ struct ContentView: View {
             Image(systemName: "lock.fill").font(.system(size: 34)).foregroundStyle(.secondary)
             Text("This PDF is password protected").font(.headline)
             SecureField("Password", text: $passwordTry).frame(width: 220).onSubmit(tryUnlock)
+                .onChange(of: passwordTry) { _, new in if !new.isEmpty { unlockFailed = false } }
+            if unlockFailed {
+                Text("Wrong password. Check Caps Lock and try again.").font(.callout).foregroundStyle(.red)
+            }
             Button("Unlock", action: tryUnlock).buttonStyle(.borderedProminent)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func tryUnlock() {
-        if file.pdf.unlock(withPassword: passwordTry) { file.notify(pages: true); ws.pagesChanged() }
-        passwordTry = ""
-    }
-
-    private var passwordSheet: some View {
-        VStack(spacing: 14) {
-            Text("Save with Password").font(.headline)
-            SecureField("Password", text: $password).frame(width: 240)
-            HStack {
-                Button("Cancel", role: .cancel) { ws.showPasswordSheet = false; password = "" }
-                Button("Save…") { ws.showPasswordSheet = false; Actions.saveCopy(ws, password: password); password = "" }
-                    .buttonStyle(.borderedProminent).disabled(password.isEmpty)
-            }
-        }.padding(24)
-    }
-
-    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        var accepted = false
-        for p in providers where p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            accepted = true
-            _ = p.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                DispatchQueue.main.async {
-                    let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
-                    if let type, type.conforms(to: .image), let img = NSImage(contentsOf: url) { ws.canvas?.placeImage(img) }
-                    else { Actions.insert(ws, urls: [url], after: ws.currentPage) }
-                }
-            }
+        if file.pdf.unlock(withPassword: passwordTry) {
+            file.unlockPassword = passwordTry   // saving re-encrypts with it
+            file.notify(pages: true); ws.pagesChanged()
+        } else {
+            unlockFailed = true
         }
-        return accepted
+        passwordTry = ""
     }
 }

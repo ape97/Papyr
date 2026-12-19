@@ -51,6 +51,8 @@ enum Tool: String, CaseIterable, Identifiable {
     }
 }
 
+enum SidebarMode { case pages, outline }
+
 enum MarkupKind: String, CaseIterable {
     case highlight, underline, strikeOut
     var subtype: PDFAnnotationSubtype {
@@ -64,7 +66,7 @@ enum MarkupKind: String, CaseIterable {
         switch self {
         case .highlight: "Highlight"
         case .underline: "Underline"
-        case .strikeOut: "Strike Through"
+        case .strikeOut: "Strikethrough"
         }
     }
 }
@@ -78,12 +80,23 @@ final class Workspace {
     var tool: Tool = .browse { didSet { if tool != oldValue { canvas?.toolChanged() } } }
     var markup: MarkupKind = .highlight
     var shape: Shape = .rectangle
+    var shapeFill = false
+    var fillOpacity: CGFloat = 1
     var color: NSColor = NSColor(srgbRed: 1, green: 0.86, blue: 0.2, alpha: 1)
     var lineWidth: CGFloat = 3
     var fontOverride: NSFont?
     var detectedStyle: TextStyle?
     var cropAllPages = false
     var selectedSignature: SavedSignature?
+    /// The Sign bar's "Date" button was pressed: the next click places today's date.
+    var placingDate = false
+    var sidebarMode: SidebarMode = .pages
+    var showGoToPage = false
+    var canUndo = false
+    var canRedo = false
+    /// The document has fillable form fields (shows a hint).
+    var hasForm = false
+    var displayMode: PDFDisplayMode = .singlePageContinuous { didSet { canvas?.displayMode = displayMode; canvas?.refresh() } }
 
     var currentPage = 0
     var pagesRevision = 0
@@ -126,6 +139,32 @@ final class Workspace {
         observers.append(nc.addObserver(forName: .papyrContentChanged, object: file, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.contentChanged() }
         })
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange, .NSUndoManagerDidCloseUndoGroup] {
+            observers.append(nc.addObserver(forName: name, object: file.history, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshUndo() }
+            })
+        }
+        refreshForm()
+    }
+
+    func refreshUndo() {
+        canUndo = file.history.canUndo
+        canRedo = file.history.canRedo
+    }
+
+    /// Looks for form widgets in the first pages only: cheap, and forms start at the top.
+    func refreshForm() {
+        let pdf = file.pdf
+        hasForm = (0..<min(pdf.pageCount, 60)).contains { i in
+            pdf.page(at: i)?.annotations.contains { $0.type == "Widget" } ?? false
+        }
+    }
+
+    var pageCount: Int { file.pdf.pageCount }
+
+    func goTo(pageNumber n: Int) {
+        guard let page = file.pdf.page(at: min(max(n, 1), file.pdf.pageCount) - 1) else { return }
+        goTo(page)
     }
 
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
@@ -136,6 +175,8 @@ final class Workspace {
         canvas?.layoutDocumentView()
         canvas?.refresh()
         refreshRedactionCount()
+        refreshUndo()
+        refreshForm()
     }
 
     func contentChanged() {
@@ -143,6 +184,7 @@ final class Workspace {
         contentRevision += 1
         canvas?.refresh()
         refreshRedactionCount()
+        refreshUndo()
     }
 
     func refreshRedactionCount() {
@@ -153,7 +195,11 @@ final class Workspace {
         guard dirty else { return }
         if !SaveService.hasSource(file) {
             // Nothing to overwrite or sit next to: straight to a normal Save panel.
-            if (try? SaveService.save(file, choice: .copyElsewhere)) ?? nil != nil { dirty = false; contentChanged() }
+            do {
+                if try SaveService.save(file, choice: .copyElsewhere) != nil { dirty = false; contentChanged() }
+            } catch {
+                NSAlert(error: error).runModal()   // must not vanish like a toast: nothing was saved
+            }
             return
         }
         showSaveSheet = true
@@ -204,30 +250,30 @@ final class Workspace {
 
     func recognizeText() {
         guard busy == nil else { return }
-        busy = String(localized: "Recognizing text…"); progress = 0
+        busy = "Recognizing text…"; progress = 0
         Task {
             let pagesToDo = pages
             let n = await file.recognizeText(in: pagesToDo) { [self] p in progress = p }
             busy = nil; progress = nil
-            show(n == 0 ? String(localized: "Nothing to recognize – every page already has text.")
-                        : String(localized: "Text recognized on \(n) page(s). Search and select now work."))
+            show(n == 0 ? "Every page already has text."
+                        : "Recognized text on \(plural(n, "page")). Search and selection now work.")
         }
     }
 
     func applyRedactions() {
         guard busy == nil, redactionCount > 0 else { return }
-        busy = String(localized: "Redacting…"); progress = 0
+        busy = "Redacting…"; progress = 0
         Task {
             let n = await file.applyRedactions { [self] p in progress = p }
             busy = nil; progress = nil
-            show(String(localized: "Redacted for good on \(n) page(s)."))
+            show("Redacted \(plural(n, "page")) permanently.")
         }
     }
 
     func redactSearch(_ text: String) {
         let items = Redactor.marksForSearch(text, in: file.pdf)
         file.add(items, name: "Mark for Redaction")
-        show(items.isEmpty ? String(localized: "No match found.") : String(localized: "\(items.count) place(s) marked."))
+        show(items.isEmpty ? "No match found." : "Marked \(plural(items.count, "match", "matches")).")
     }
 
     func redactSelection() {

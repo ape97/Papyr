@@ -245,6 +245,12 @@ enum SelfTest {
 
         SelfTestImport.run(check)
         SelfTestComposer.run(check)
+        SelfTestUX.run(check)
+        SelfTestSecurity.run(check)
+
+        if let dir = ProcessInfo.processInfo.environment["PAPYR_CORPUS"] {
+            await SelfTestCorpus.run(dir: URL(fileURLWithPath: dir), check: check)
+        }
 
         // Signature store
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-selftest-\(UUID().uuidString)")

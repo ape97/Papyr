@@ -61,7 +61,6 @@
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>
-		<string>de</string>
 	</array>
 	<key>CFBundleName</key>
 	<string>Papyr</string>
@@ -73,6 +72,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Papyr asks Pages to convert Pages documents to PDF when you open them.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 ape97</string>
 	<key>NSSupportsAutomaticTermination</key>

@@ -49,7 +49,7 @@ enum SaveService {
         if let e = coordinationError ?? writeError { throw e }
     }
 
-    /// Burns in pending redactions, then writes. Returns the written file, or nil if the person cancelled a dialog.
+    /// Burns in pending redactions, then writes (re-encrypted with AES-256 if the source was protected). Returns the written file, or nil if the person cancelled a dialog.
     @discardableResult
     static func save(_ f: PDFFile, choice: SaveChoice, chooseFolder: (() -> URL?)? = nil, askName: (() -> URL?)? = nil) throws -> URL? {
         let target: URL
@@ -65,8 +65,8 @@ enum SaveService {
             guard let url = (askName ?? Self.askNewFile)() else { return nil }
             target = url
         }
-        f.applyRedactionsNow()
-        guard let data = f.pdf.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
+        try f.applyRedactionsNow()   // throws before anything is written if a mark could not be burned in
+        let data = try f.saveData()
         try write(data, to: target)
         f.markSaved()
         return target

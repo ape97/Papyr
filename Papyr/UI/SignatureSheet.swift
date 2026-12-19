@@ -21,7 +21,7 @@ struct SignatureSheet: View {
                         .frame(width: 440, height: 170)
                         .background(RoundedRectangle(cornerRadius: 14).fill(.white))
                         .overlay(alignment: .bottom) { Rectangle().fill(.gray.opacity(0.3)).frame(height: 1).padding(.horizontal, 24).padding(.bottom, 40) }
-                        .overlay { if strokes.isEmpty { Text("Sign here with trackpad or mouse").foregroundStyle(.gray.opacity(0.6)) } }
+                        .overlay { if strokes.isEmpty { Text("Sign here with your trackpad or mouse").foregroundStyle(.gray.opacity(0.6)) } }
                 case 1:
                     VStack(spacing: 10) {
                         TextField("Your name", text: $typed).textFieldStyle(.roundedBorder).frame(width: 300)
@@ -48,7 +48,7 @@ struct SignatureSheet: View {
                 if mode == 0 { Button("Clear") { strokes = [] } }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
-                Button("Save & Use") { save() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!canSave)
+                Button("Save and Use") { save() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!canSave)
             }
         }
         .padding(24)

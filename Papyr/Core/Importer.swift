@@ -30,12 +30,11 @@ enum Importer {
     static func blankPage(size: CGSize) -> PDFPage {
         var box = CGRect(origin: .zero, size: size)
         let data = NSMutableData()
-        let consumer = CGDataConsumer(data: data as CFMutableData)!
-        let ctx = CGContext(consumer: consumer, mediaBox: &box, nil)!
+        guard let consumer = CGDataConsumer(data: data as CFMutableData), let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { return PDFPage() }
         ctx.beginPDFPage(nil)
         ctx.endPDFPage()
         ctx.closePDF()
-        return PDFDocument(data: data as Data)!.page(at: 0)!
+        return PDFDocument(data: data as Data)?.page(at: 0) ?? PDFPage()
     }
 
     // MARK: Images
@@ -46,9 +45,8 @@ enum Importer {
             throw CocoaError(.fileReadCorruptFile)
         }
         let out = NSMutableData()
-        let consumer = CGDataConsumer(data: out as CFMutableData)!
         var first = CGRect(x: 0, y: 0, width: 595, height: 842)
-        guard let ctx = CGContext(consumer: consumer, mediaBox: &first, nil) else { throw CocoaError(.fileReadUnknown) }
+        guard let consumer = CGDataConsumer(data: out as CFMutableData), let ctx = CGContext(consumer: consumer, mediaBox: &first, nil) else { throw CocoaError(.fileReadUnknown) }
         for i in 0..<CGImageSourceGetCount(src) {
             guard let image = CGImageSourceCreateImageAtIndex(src, i, nil) else { continue }
             let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
