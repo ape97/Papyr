@@ -250,6 +250,7 @@ enum SelfTest {
         SelfTestText.run(check)
         SelfTestMeta.run(check)
         SelfTestFixes.run(check)
+        SelfTestMouse.run(check)
         SelfTestFormats.run(check)
         await SelfTestOCR.run(check)
 
