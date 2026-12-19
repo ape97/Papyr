@@ -43,6 +43,10 @@ Pick **Move Area**, drag a box around text, a picture or a chart, then drag it w
 
 ### Page tools
 
+<p align="center">
+  <img src="docs/gifs/tools.gif" alt="Opening Tools, choosing Page Size, previewing and applying it so every page becomes A4" width="720">
+</p>
+
 One **Tools** button (⇧⌘T) opens a calm grid. Every tool shows a live preview of the first affected page, applies as **one** Undo step and never touches your file until you save.
 
 - **Page Size**: the sheet lists what the document contains ("12 × A4, 3 × Letter"), suggests a target, and brings every page to A4, Letter, A5, A3, Legal, Tabloid or a custom size (fit, fill or keep scale; portrait, landscape or per page). Pages you insert or merge later get a one-click "Match to A4" chip, and pictures opened as documents are fitted onto a page size you choose.
@@ -222,6 +226,14 @@ Measured by `scripts/bench.sh` on a Mac16,8 (Apple M4 Pro, 24 GB), macOS 27.0.1,
 <tr>
 <td align="center"><img src="docs/screenshots/light/save-sheet.png" width="400"><br>Save asks once: overwrite, copy next to it, or copy elsewhere</td>
 <td align="center"><img src="docs/screenshots/dark/save-sheet.png" width="400"><br>Save sheet (dark)</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/light/tools-grid.png" width="400"><br>Tools: the page tools in one grid</td>
+<td align="center"><img src="docs/screenshots/dark/tools-grid.png" width="400"><br>Tools (dark)</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/light/page-size.png" width="400"><br>Page Size: detected sizes, preview, Apply</td>
+<td align="center"><img src="docs/screenshots/dark/page-size.png" width="400"><br>Page Size (dark)</td>
 </tr>
 <tr>
 <td align="center"><img src="docs/screenshots/light/library.png" width="400"><br>PDF Library</td>

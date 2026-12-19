@@ -8,7 +8,7 @@ enum DemoScenes {
     static let size = CGSize(width: Double(Demo.env["PAPYR_DEMO_WIDTH"] ?? "") ?? 1160, height: 680)
     struct Timeout: Error { let what: String }
 
-    static let all = ["open-scroll", "edit-text", "move-area", "auto-ocr", "pages", "sign", "redact-save", "library", "compose", "protect"]
+    static let all = ["open-scroll", "edit-text", "move-area", "auto-ocr", "pages", "sign", "redact-save", "library", "compose", "protect", "tools"]
 
     static func run(_ name: String) async throws {
         _ = try await wait("welcome window") { welcome }
@@ -25,6 +25,7 @@ enum DemoScenes {
         case "library": try await library()
         case "compose": try await compose()
         case "protect": try await protect()
+        case "tools": try await toolsScene()
         default: throw Timeout(what: "unknown scene \(name)")
         }
         print("demo: done \(name)")
@@ -424,6 +425,51 @@ enum DemoScenes {
         try rec.finish()
     }
 
+
+    // MARK: Page tools
+
+    /// Presses the default button of the front sheet (Return), like the keyboard does.
+    static func pressReturn(_ w: NSWindow) {
+        let sheet = w.attachedSheet ?? w
+        guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: sheet.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                       isARepeat: false, keyCode: 36) else { return }
+        _ = sheet.performKeyEquivalent(with: e)
+    }
+
+    static func toolsScene() async throws {
+        let (w, ws) = try await openDoc("mixed")
+        let rec = recorder("tools", w)
+        ws.canvas?.scaleFactor = 0.8
+        rec.say("A PDF with pages of different sizes")
+        await rec.hold(1.4)
+        rec.say("Tools: one button for everything you do to whole pages")
+        await rec.glide(to: CGPoint(x: size.width - 414, y: 27), 0.8)   // toolbar button, popover tile and sheet button: fixed layout
+        rec.click()
+        ws.showToolGrid = true
+        await rec.record(0.5); await rec.hold(1.6)
+        rec.say("Page Size makes every page the same")
+        await rec.glide(to: CGPoint(x: 468, y: 158), 0.7)
+        rec.click()
+        ws.showToolGrid = false
+        await DemoRecorder.settle(0.3)
+        ws.pageTool = .pageSize
+        await rec.record(0.7); await rec.hold(2.2)
+        rec.say("Preview first, then Apply – one undo step")
+        await rec.glide(to: CGPoint(x: 868, y: 514), 0.8)
+        rec.click(); await rec.frame(0.2)
+        pressReturn(w)
+        await rec.record(0.8)
+        _ = try? await wait("tool applied", 10) { ws.pageTool == nil ? true : nil }
+        await rec.record(0.6)
+        rec.say("Every page is A4 now")
+        await rec.record(0.5)
+        if let row = sidebarRow(w, 1) { await rec.glide(to: row, 0.6); rec.click() }
+        ws.goTo(ws.file.pdf.page(at: 1)!)
+        await rec.record(0.5); await rec.hold(2.0)
+        try rec.finish()
+    }
+
     static func secureFields(_ v: NSView?) -> [NSTextField] {
         guard let v else { return [] }
         var out: [NSTextField] = []
@@ -480,6 +526,22 @@ enum DemoScenes {
         ws.requestSave()
         await DemoRecorder.settle(0.8)
         await shot(w, "save-sheet")
+        await closeAll()
+
+        let (mw, mws) = try await openDoc("mixed")
+        mws.canvas?.scaleFactor = 0.8
+        mws.canvas?.alphaValue = 0.0   // the captured popover has no backdrop blur of its own: a bright page behind it washes out the dark look
+        mws.showToolGrid = true
+        await DemoRecorder.settle(1.0)
+        await shot(mw, "tools-grid")
+        mws.showToolGrid = false
+        mws.canvas?.alphaValue = 1.0
+        await DemoRecorder.settle(0.5)
+        mws.pageTool = .pageSize
+        await DemoRecorder.settle(1.2)
+        await shot(mw, "page-size")
+        mws.pageTool = nil
+        await DemoRecorder.settle(0.6)
         await closeAll()
 
         let lib = try await openWindow("library", title: "PDF Library")

@@ -181,6 +181,29 @@ enum DemoDocs {
         }
     }
 
+    /// Seven pages of two paper sizes (A4 and US Letter, mixed) for the page tools scenes.
+    static func mixed() -> Data {
+        let data = NSMutableData()
+        let info = [kCGPDFContextTitle: "Acme Order Binder", kCGPDFContextAuthor: "Acme Corporation"] as CFDictionary
+        var first = a4
+        let ctx = CGContext(consumer: CGDataConsumer(data: data as CFMutableData)!, mediaBox: &first, info)!
+        let letter = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let plan = [false, true, false, true, false, true, false]
+        for (i, isLetter) in plan.enumerated() {
+            var box = isLetter ? letter : a4
+            ctx.beginPDFPage([kCGPDFContextMediaBox as String: Data(bytes: &box, count: MemoryLayout<CGRect>.size)] as CFDictionary)
+            ctx.setFillColor(accent.withAlphaComponent(0.14).cgColor)
+            ctx.fill(CGRect(x: 0, y: box.height - 70, width: box.width, height: 70))
+            line(ctx, "Order Binder · Page \(i + 1)", font("AvenirNext-DemiBold", 22), x: 48, y: box.height - 44)
+            paragraph(ctx, text(i, 12), font("Georgia", 11), in: CGRect(x: 48, y: box.height - 420, width: box.width - 96, height: 320))
+            ctx.setFillColor(NSColor(white: 0.88, alpha: 1).cgColor)
+            ctx.fill(CGRect(x: 48, y: 90, width: box.width - 96, height: 120))
+            ctx.endPDFPage()
+        }
+        ctx.closePDF()
+        return data as Data
+    }
+
     /// Plain multi-page document for the benchmark (text on every page so search and OCR skip work like real files).
     static func big(pages: Int) -> Data {
         let body = font("Georgia", 10), head = font("AvenirNext-DemiBold", 16)
@@ -197,6 +220,7 @@ enum DemoDocs {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let files: [(String, String, () -> Data)] = [
             ("report", "Acme Annual Report.pdf", report), ("scan", "Scanned Receipt.pdf", scan), ("form", "Acme Order Form.pdf", form),
+            ("mixed", "Acme Order Binder.pdf", mixed),
         ]
         var out: [String: URL] = [:]
         for (key, name, make) in files {
