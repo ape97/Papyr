@@ -50,7 +50,10 @@ enum SelfTestFixes {
         check(out.pageCount == 2 && t[0].contains("Page 3") && t[1].contains("Page 4"), "drag: exactly the selected pages in document order")
         check(Redactor.pending(in: out).isEmpty && !t[0].contains("SECRETWORD"), "drag: pending redaction burned in")
         check(!has(bytes, "<x:xmpmeta") && (me.isEmpty || !has(bytes, me)), "drag: no XMP, no account name")
-        check(DragOut.providerForPages(file: f, pages: [p[0]]).hasItemConformingToTypeIdentifier("com.adobe.pdf"), "drag: provider offers PDF")
+        let lazy = DragOut.providerForPages(file: f, pages: [p[0]])
+        check(lazy.hasItemConformingToTypeIdentifier("com.adobe.pdf") && lazy.suggestedName == "Report – page 1", "drag: provider offers a lazy PDF file")
+        check(DragOut.fileName(base: ".hidden/x:y", numbers: Array(1...40)).hasPrefix("hidden-x-y – pages ") && DragOut.fileName(base: String(repeating: "a", count: 300), numbers: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31]).utf8.count < 200,
+              "drag: file names are safe (no separators, no dot prefix, bounded length)")
         let old = root.appendingPathComponent("old"), fresh = root.appendingPathComponent("fresh")
         for d in [old, fresh] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
         try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: old.path)

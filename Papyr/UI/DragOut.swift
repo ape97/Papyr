@@ -12,7 +12,18 @@ enum DragOut {
     static func pageLabel(_ numbers: [Int]) -> String {
         let n = numbers.sorted()
         guard let first = n.first, let last = n.last else { return "" }
-        return last - first == n.count - 1 ? (n.count == 1 ? "\(first)" : "\(first)-\(last)") : n.map(String.init).joined(separator: ",")
+        if last - first == n.count - 1 { return n.count == 1 ? "\(first)" : "\(first)-\(last)" }
+        let list = n.map(String.init).joined(separator: ",")
+        return list.count <= 24 ? list : String(list.prefix(24)) + "…"   // keeps the file name far below the 255-byte limit
+    }
+
+    /// Safe, readable file name: no path separators, no hidden dot files, bounded length.
+    static func fileName(base: String, numbers: [Int]) -> String {
+        var b = base.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        while b.hasPrefix(".") { b.removeFirst() }
+        if b.isEmpty { b = "Untitled" }
+        if b.count > 80 { b = String(b.prefix(80)) }
+        return "\(b) – \(numbers.count == 1 ? "page" : "pages") \(pageLabel(numbers)).pdf"
     }
 
     /// PDF of `pages` (document order) built like Extract: marks burned in, scrubbed, in its own temp folder.
@@ -21,8 +32,7 @@ enum DragOut {
         let numbers = ordered.map { file.pdf.index(for: $0) + 1 }
         let data = try file.exportData(pages: ordered)
         let base = file.sourceURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
-        let word = numbers.count == 1 ? "page" : "pages"
-        let name = "\(base) – \(word) \(pageLabel(numbers)).pdf".replacingOccurrences(of: "/", with: "-")
+        let name = fileName(base: base, numbers: numbers)
         let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(name)
@@ -31,16 +41,22 @@ enum DragOut {
         return url
     }
 
-    /// File plus PDF data representation, so Finder, Mail and Preview all accept it. Empty provider on failure.
+    /// Lazy file provider: nothing is built when the drag starts; the PDF is produced when the receiver asks for it
+    /// (on drop), so starting a drag never freezes the window and no second copy is held in memory.
     static func providerForPages(file: PDFFile, pages: [PDFPage]) -> NSItemProvider {
-        guard !pages.isEmpty, let url = try? fileForPages(file: file, pages: pages),
-              let provider = NSItemProvider(contentsOf: url) else { return NSItemProvider() }
-        provider.suggestedName = url.deletingPathExtension().lastPathComponent
-        if let data = try? Data(contentsOf: url) {
-            provider.registerDataRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { done in
-                done(data, nil)
-                return nil
+        let provider = NSItemProvider()
+        guard !pages.isEmpty else { return provider }
+        let numbers = pages.map { file.pdf.index(for: $0) + 1 }.sorted()
+        let base = file.sourceURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
+        provider.suggestedName = String(fileName(base: base, numbers: numbers).dropLast(4))
+        nonisolated(unsafe) let pages = pages   // only touched on the main queue below
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.pdf.identifier, fileOptions: [], visibility: .all) { done in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    do { done(try fileForPages(file: file, pages: pages), false, nil) } catch { done(nil, false, error) }
+                }
             }
+            return nil
         }
         return provider
     }
