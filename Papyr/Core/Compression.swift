@@ -40,7 +40,13 @@ enum Snapshot {
         if !Redactor.pending(in: doc).isEmpty {
             do { try PDFFile(document: doc).applyRedactionsNow() } catch { return nil }
         }
-        return doc
+        // Same scrubbing as a real save: no account name in annotations, stripped metadata stays stripped.
+        guard !file.wasEncrypted else { return doc }
+        let scratch = PDFFile(document: doc)
+        scratch.metaStripped = file.metaStripped
+        scratch.metaKeepProducer = file.metaKeepProducer
+        guard let clean = try? scratch.saveData(), let out = PDFDocument(data: clean) else { return doc }
+        return out
     }
 
     /// Writes the snapshot into its own temp folder (keeps the visible name) and returns the file.

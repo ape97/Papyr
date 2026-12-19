@@ -78,6 +78,10 @@ enum SelfTestMeta {
         let s = DocumentMetadata.read(from: file)
         check(s.title.isEmpty && s.author.isEmpty && s.subject.isEmpty && s.keywords.isEmpty && s.creator.isEmpty && s.created == nil && s.modified == nil, "strip: in-memory fields are empty")
         check(note.userName == nil, "strip: annotation author removed")
+        if let snap = Snapshot.copy(of: file), let sb = snap.dataRepresentation() {
+            check(!me.isEmpty ? !has(sb, me) : true, "snapshot (share/reduce): no account name in bytes")
+            check((snap.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String ?? "").isEmpty, "snapshot: stripped title stays stripped")
+        } else { check(false, "snapshot: copy created") }
         let stripped = (try? file.saveData()) ?? Data()
         let leaks = ["New Title", "New Author", "OldTitleQ7", "OldAuthorQ7", "alpha", "kwq7a", "Maker", "Annotation Author Q7", "Quartz", "Papyr", "/CreationDate", "/ModDate"]
         let found = leaks.filter { has(stripped, $0) }
