@@ -87,9 +87,9 @@ Limits: the original text **stays in the file** under the patch (copy, search an
 ## Security
 
 - **Passwords**: Save with Password writes PDF 2.0 standard security, revision 6 (AES-256), with printing and copying permissions. Opening and re-saving keeps the password.
-- **True redaction**: marked areas are burned into a flattened image of the page and the page's text layer is rebuilt by OCR from that image, so covered text, images and vector content are gone from the file. Pending marks are applied automatically when saving.
-- **Metadata**: redaction clears document metadata; "Remove All Metadata" strips the info dictionary, XMP and annotation authors. Your account name is never written as annotation author.
-- **Limits**: redacted pages lose their links and form fields and become images with an OCR text layer; signatures are visual, not cryptographic (no certificates); use printable ASCII passwords: other readers treat accented characters differently.
+- **True redaction**: marked areas are burned into a flattened image of the page and the page's text layer is rebuilt by OCR from that image, so covered text, images and vector content are gone from the file. Pending marks are applied automatically when saving, and on a copy for every export (copies, extracts, page images, sharing).
+- **Metadata**: redaction clears document metadata (info dictionary and XMP); "Remove All Metadata" strips the info dictionary, XMP and annotation authors. Your account name is never written as annotation author.
+- **Limits**: redacted pages lose their links and form fields and become images with an OCR text layer; signatures are visual, not cryptographic (no certificates); use printable ASCII passwords: other readers treat accented characters differently; a PDF that opens without a password but has editing restrictions is editable, and saving it removes those restrictions (the Save sheet says so).
 
 ## Keyboard shortcuts
 

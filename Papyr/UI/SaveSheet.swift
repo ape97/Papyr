@@ -7,6 +7,7 @@ struct SaveSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var choice: SaveChoice = .overwrite
     @State private var failure: String?
+    @State private var saving = false
 
     private var file: PDFFile { ws.file }
     private var name: String { file.sourceURL?.lastPathComponent ?? String(localized: "Untitled") }
@@ -31,14 +32,18 @@ struct SaveSheet: View {
                 Label("\(plural(ws.redactionCount, "redaction mark")) will be applied permanently when you save.", systemImage: "checkmark.shield")
                     .font(.callout).foregroundStyle(.red)
             }
+            if file.restrictionsLifted && choice == .overwrite && SaveService.canOverwrite(file) {
+                Text("This PDF had editing restrictions; they are removed in the saved file.").font(.callout).foregroundStyle(.secondary)
+            }
             if let failure { Text(failure).font(.callout).foregroundStyle(.red) }
             HStack {
+                if saving { ProgressView().controlSize(.small); Text("Saving…").font(.callout).foregroundStyle(.secondary) }
                 if ws.closeAfterSave || ws.quitAfterSave {
-                    Button("Don't Save", role: .destructive) { discard() }
+                    Button("Don't Save", role: .destructive) { discard() }.disabled(saving)
                 }
                 Spacer()
-                Button("Cancel", role: .cancel) { cancel() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Cancel", role: .cancel) { cancel() }.keyboardShortcut(.cancelAction).disabled(saving)
+                Button("Save") { save() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(saving)
             }
         }
         .padding(22)
@@ -61,7 +66,16 @@ struct SaveSheet: View {
         finishPending()
     }
 
+    /// Shows the "Saving…" state first: burn-in, scrubbing and encryption run on the main thread and can take a while.
     private func save() {
+        guard !saving else { return }
+        saving = true
+        failure = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { performSave() }
+    }
+
+    private func performSave() {
+        defer { saving = false }
         do {
             if SaveService.hasSource(file) { SaveService.remembered = choice }
             guard try SaveService.save(file, choice: choice) != nil else { return }   // dialog cancelled: stay in the sheet

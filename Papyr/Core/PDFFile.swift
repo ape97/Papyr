@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import PDFKit
 import UniformTypeIdentifiers
 
@@ -32,6 +33,11 @@ final class PDFFile: ReferenceFileDocument {
     /// Metadata state (see Metadata.swift): leftovers (XMP...) are blanked on save after "Remove All Metadata"; the producer default is skipped.
     var metaStripped = false
     var metaKeepProducer = false
+    /// Owner restrictions of a source that opened without a password were dropped for editing; a save writes the file
+    /// without them (the Save sheet says so).
+    private(set) var restrictionsLifted = false
+    /// Permissions of the protected source as it was unlocked, before lifting; re-used when re-encrypting.
+    private(set) var originalPermissions: PDFEncryptor.Permissions?
 
     init() { pdf = Importer.blankDocument(); undoManager = history }
 
@@ -39,41 +45,111 @@ final class PDFFile: ReferenceFileDocument {
         pdf = try Importer.document(from: configuration.file, type: configuration.contentType)
         if !configuration.contentType.conforms(to: .pdf) { convertedFrom = configuration.contentType }
         wasEncrypted = pdf.isEncrypted
-        if wasEncrypted, let open = Importer.unrestricted(pdf) { pdf = open; wasEncrypted = false }
+        if wasEncrypted, let open = Importer.unrestricted(pdf) { pdf = open; wasEncrypted = false; restrictionsLifted = true }
         undoManager = history
     }
 
     /// After a password unlock: owner restrictions (no commenting/changes) would silently block every edit, so work on
-    /// an unrestricted copy of the pages. The user password is kept for re-encrypting on save.
+    /// an unrestricted copy of the pages. The user password and the permissions are kept for re-encrypting on save.
     func liftRestrictionsAfterUnlock() {
+        originalPermissions = Self.permissions(of: pdf)
         if let open = Importer.unrestricted(pdf) { pdf = open }
     }
 
     init(document: PDFDocument) {
         pdf = document; wasEncrypted = document.isEncrypted
-        if wasEncrypted, let open = Importer.unrestricted(document) { pdf = open; wasEncrypted = false }
+        if wasEncrypted, let open = Importer.unrestricted(document) { pdf = open; wasEncrypted = false; restrictionsLifted = true }
         undoManager = history
     }
 
-    func snapshot(contentType: UTType) throws -> Data { try saveData() }
+    /// System path (Duplicate, Rename...): same bytes as an export, pending redactions burned in on a copy.
+    func snapshot(contentType: UTType) throws -> Data {
+        if pdf.isLocked, let url = sourceURL { return try Data(contentsOf: url) }   // nothing readable to rewrite
+        return try exportData()
+    }
+
+    /// PDFKit folds form filling into "document changes", so modify rights are never carried over (no escalation).
+    static func permissions(of doc: PDFDocument) -> PDFEncryptor.Permissions {
+        doc.permissionsStatus == .owner ? .all
+            : .init(printing: doc.allowsPrinting, copying: doc.allowsCopying, modifying: false, annotating: doc.allowsCommenting)
+    }
+
+    struct Protection { var password: String; var permissions: PDFEncryptor.Permissions }
 
     /// Bytes to write. A protected source keeps its password (and the permissions it was opened with) but is
-    /// upgraded to AES-256; PDFKit alone would write RC4-128.
-    func saveData() throws -> Data {
+    /// upgraded to AES-256; PDFKit alone would write RC4-128. `protect` encrypts with a new password instead;
+    /// `clear` skips encryption (only for in-memory steps that encrypt afterwards).
+    func saveData(protect: Protection? = nil, clear: Bool = false) throws -> Data {
         scrubAuthor()
         applyDefaultProducer()
-        if wasEncrypted {
+        if !clear, let password = protect?.password ?? (wasEncrypted ? unlockPassword ?? "" : nil) {
             // Re-read a scrubbed copy (XMP, leftovers) when it is readable; a still-locked copy cannot be.
             var source = pdf
-            if metaStripped, let raw = pdf.dataRepresentation(options: [PDFDocumentWriteOption.userPasswordOption: ""]),
+            if metaStripped,
+               let raw = pdf.isEncrypted ? pdf.dataRepresentation(options: [PDFDocumentWriteOption.userPasswordOption: ""]) : pdf.dataRepresentation(),
                let clean = PDFDocument(data: scrubbed(raw)), !clean.isLocked, !clean.isEncrypted { source = clean }
-            // PDFKit folds form filling into "document changes", so modify rights are never carried over (no escalation).
-            let p: PDFEncryptor.Permissions = pdf.permissionsStatus == .owner ? .all
-                : .init(printing: pdf.allowsPrinting, copying: pdf.allowsCopying, modifying: false, annotating: pdf.allowsCommenting)
-            return try PDFEncryptor.encrypt(source, userPassword: unlockPassword ?? "", ownerPassword: nil, permissions: p)
+            let p = protect?.permissions ?? originalPermissions ?? Self.permissions(of: pdf)
+            return try PDFEncryptor.encrypt(source, userPassword: password, ownerPassword: nil, permissions: p)
         }
         guard let data = pdf.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
         return scrubbed(data)
+    }
+
+    // MARK: Exports (copies, extracts, shares, images)
+
+    /// Detached copy for everything that leaves the app outside a real save: pending redactions are burned in on the
+    /// copy (the open document stays as it is), metadata and protection state carry over. Throws when the document is
+    /// still locked or a mark cannot be burned in.
+    func detachedCopy(pages: [PDFPage]? = nil) throws -> PDFFile {
+        guard !pdf.isLocked else { throw ExportError.locked }
+        let doc: PDFDocument
+        if let pages {
+            doc = PDFDocument()
+            var map = [ObjectIdentifier: PDFPage]()
+            for p in pages.sorted(by: { pdf.index(for: $0) < pdf.index(for: $1) }) {
+                guard let c = p.copy() as? PDFPage else { throw ExportError.unreadable }
+                map[ObjectIdentifier(p)] = c
+                doc.insert(c, at: doc.pageCount)
+            }
+            doc.documentAttributes = pdf.documentAttributes
+            for c in map.values { PageLinks.retarget(links: PageLinks.links(on: c)) { map[ObjectIdentifier($0)] } }
+        } else if pdf.isEncrypted {
+            guard let d = Importer.pageCopy(pdf) else { throw ExportError.unreadable }
+            doc = d
+        } else {
+            guard let data = pdf.dataRepresentation(), let d = PDFDocument(data: data) else { throw ExportError.unreadable }
+            doc = d
+        }
+        let f = PDFFile(document: doc)
+        f.sourceURL = sourceURL
+        f.wasEncrypted = wasEncrypted
+        f.unlockPassword = unlockPassword
+        f.originalPermissions = wasEncrypted ? originalPermissions ?? Self.permissions(of: pdf) : nil
+        f.metaStripped = metaStripped
+        f.metaKeepProducer = metaKeepProducer
+        f.redactionRender = redactionRender
+        try f.applyRedactionsNow()
+        return f
+    }
+
+    /// File bytes of `detachedCopy`, scrubbed and protected like a save (`protect`: a new password instead).
+    func exportData(pages: [PDFPage]? = nil, protect: Protection? = nil) throws -> Data {
+        try detachedCopy(pages: pages).saveData(protect: protect)
+    }
+
+    /// PNGs (page number, bytes) rendered from the redacted copy at `scale` × the page size.
+    func exportImages(_ pages: [PDFPage], scale: CGFloat = 3) throws -> [(number: Int, png: Data)] {
+        let numbers = pages.map { pdf.index(for: $0) + 1 }.sorted()
+        let copy = try detachedCopy(pages: pages)
+        return try numbers.enumerated().map { i, n in
+            guard let page = copy.pdf.page(at: i) else { throw ExportError.unreadable }
+            let size = PageGeometry.displaySize(page)
+            let img = page.thumbnail(of: CGSize(width: size.width * scale, height: size.height * scale), for: .cropBox)
+            guard let tiff = img.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
+                throw ExportError.unreadable
+            }
+            return (n, png)
+        }
     }
 
     /// PDFKit stamps new annotations with the macOS account's full name; never write that into the file.
@@ -123,7 +199,23 @@ final class PDFFile: ReferenceFileDocument {
         pdf.removePage(at: i)
         pdf.insert(new, at: i)
         touch([new])
+        // Outline entries and links still name the old page object; move them to the new one.
+        let map: (PDFPage) -> PDFPage? = { $0 === old ? new : nil }
+        PageLinks.retarget(outline: pdf.outlineRoot, map)
+        let onNew = PageLinks.links(on: new)
+        let links = linkAnnotations().filter { $0.page !== old } + onNew
+        PageLinks.retarget(links: links, map)
+        linkCache = (changeCount, links)
         return true
+    }
+
+    /// Link annotations of the document, collected once per edit state (auto-OCR swaps many pages in a row).
+    private var linkCache: (change: Int, links: [PDFAnnotation])?
+    private func linkAnnotations() -> [PDFAnnotation] {
+        if let c = linkCache, c.change == changeCount { return c.links }
+        let links = (0..<pdf.pageCount).flatMap { pdf.page(at: $0).map(PageLinks.links(on:)) ?? [] }
+        linkCache = (changeCount, links)
+        return links
     }
 
     func notify(pages: Bool) {
@@ -214,9 +306,14 @@ final class PDFFile: ReferenceFileDocument {
     }
 
     /// Pages of another file (PDF, image, text...) after `index`.
-    func insertFile(_ url: URL, after index: Int) throws {
+    /// A protected PDF needs `password`; it throws `LockedFile` instead of inserting blank pages.
+    func insertFile(_ url: URL, after index: Int, password: String? = nil) throws {
         let other = try Importer.document(at: url)
+        if other.isLocked {
+            guard let password, other.unlock(withPassword: password) else { throw LockedFile(name: url.lastPathComponent, triedPassword: password != nil) }
+        }
         let pages = (0..<other.pageCount).compactMap { other.page(at: $0)?.copy() as? PDFPage }
+        guard !pages.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
         insert(pages, at: index + 1, name: "Insert Pages")
     }
 
@@ -285,7 +382,7 @@ final class PDFFile: ReferenceFileDocument {
             progress?(Double(n + 1) / Double(work.count))
         }
         let done = replace(pairs, name: "Apply Redactions")
-        if done > 0 { pdf.documentAttributes = [:] }   // title/author/keywords may leak what was redacted
+        if done > 0 { pdf.documentAttributes = [:]; metaStripped = true }   // Info and XMP may leak what was redacted
         return done
     }
 
@@ -303,7 +400,7 @@ final class PDFFile: ReferenceFileDocument {
             if let page = OCR.rasterPage(image: image, size: size, lines: lines) { pairs.append((item.page, page)) }
         }
         let done = replace(pairs, name: "Apply Redactions")
-        if done > 0 { pdf.documentAttributes = [:] }
+        if done > 0 { pdf.documentAttributes = [:]; metaStripped = true }
         let left = Redactor.pending(in: pdf).count
         if left > 0 { throw RedactionError(pages: left) }
         return done
@@ -330,5 +427,24 @@ struct RedactionError: LocalizedError {
     let pages: Int
     var errorDescription: String? {
         String(localized: "Redaction failed on \(pages) page(s), so nothing was saved. Try again, or remove the marks on those pages.")
+    }
+}
+
+enum ExportError: LocalizedError {
+    case locked, unreadable
+    var errorDescription: String? {
+        switch self {
+        case .locked: String(localized: "Unlock the PDF first.")
+        case .unreadable: String(localized: "The document could not be copied.")
+        }
+    }
+}
+
+/// A protected PDF to insert: no or a wrong password.
+struct LockedFile: LocalizedError {
+    let name: String
+    let triedPassword: Bool
+    var errorDescription: String? {
+        triedPassword ? String(localized: "Wrong password for “\(name)”.") : String(localized: "“\(name)” is password protected.")
     }
 }

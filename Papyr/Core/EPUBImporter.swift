@@ -33,13 +33,12 @@ enum EPUBImporter {
         let chapters = parser.spine.compactMap { parser.manifest[$0] }.prefix(maxChapters)
 
         let out = PDFDocument()
+        // Symlinks resolved on both sides: a chapter link must not lead outside the book.
+        let inside = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         for href in chapters {
-            let url = base.appendingPathComponent(href.removingPercentEncoding ?? href).standardizedFileURL
-            guard url.path.hasPrefix(root.standardizedFileURL.path), let html = try? Data(contentsOf: url) else { continue }
-            let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
-                .documentType: NSAttributedString.DocumentType.html, .baseURL: url, .characterEncoding: String.Encoding.utf8.rawValue,
-            ]
-            guard let text = try? NSAttributedString(data: html, options: options, documentAttributes: nil),
+            let url = base.appendingPathComponent(href.removingPercentEncoding ?? href).resolvingSymlinksInPath().standardizedFileURL
+            guard url.path.hasPrefix(inside), let html = try? Data(contentsOf: url) else { continue }
+            guard let text = try? NSAttributedString(data: Importer.offlineHTML(html), options: Importer.htmlOptions(baseURL: url), documentAttributes: nil),
                   text.string.trimmingCharacters(in: .whitespacesAndNewlines).count > 0 else { continue }
             let part = TextPaginator.document(from: text)
             for i in 0..<part.pageCount { if let p = part.page(at: i)?.copy() as? PDFPage { out.insert(p, at: out.pageCount) } }

@@ -11,12 +11,24 @@ enum Importer {
     /// such owner restrictions, returns a fresh copy of its pages so all tools work; nil when nothing needs lifting.
     static func unrestricted(_ doc: PDFDocument) -> PDFDocument? {
         guard doc.isEncrypted, !doc.isLocked, !(doc.allowsCommenting && doc.allowsDocumentChanges) else { return nil }
+        return pageCopy(doc)
+    }
+
+    /// New unencrypted document with copies of all pages (annotations and form fields included), the outline,
+    /// internal links and the Info fields; nil if a page cannot be copied.
+    static func pageCopy(_ doc: PDFDocument) -> PDFDocument? {
         let copy = PDFDocument()
+        var map = [ObjectIdentifier: PDFPage]()
         for i in 0..<doc.pageCount {
-            guard let page = doc.page(at: i)?.copy() as? PDFPage else { return nil }
+            guard let old = doc.page(at: i), let page = old.copy() as? PDFPage else { return nil }
+            map[ObjectIdentifier(old)] = page
             copy.insert(page, at: copy.pageCount)
         }
         copy.documentAttributes = doc.documentAttributes
+        PageLinks.copyOutline(from: doc, to: copy)
+        for i in 0..<copy.pageCount {
+            if let p = copy.page(at: i) { PageLinks.retarget(links: PageLinks.links(on: p)) { map[ObjectIdentifier($0)] } }
+        }
         return copy
     }
 
@@ -165,10 +177,38 @@ enum Importer {
                 .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular),
                 .foregroundColor: NSColor.black,
             ])
+        } else if docType == .html {
+            attributed = try NSAttributedString(data: offlineHTML(data), options: htmlOptions(baseURL: nil), documentAttributes: nil)
         } else {
             attributed = try NSAttributedString(data: data, options: [.documentType: docType], documentAttributes: nil)
         }
         return paginate(attributed)
+    }
+
+    /// HTML reading options: UTF-8 (see `offlineHTML`) and a load timeout as a backstop.
+    static func htmlOptions(baseURL: URL?) -> [NSAttributedString.DocumentReadingOptionKey: Any] {
+        var o: [NSAttributedString.DocumentReadingOptionKey: Any] = [
+            .documentType: NSAttributedString.DocumentType.html, .characterEncoding: String.Encoding.utf8.rawValue, .timeout: 15,
+        ]
+        if let baseURL { o[.baseURL] = baseURL }
+        return o
+    }
+
+    /// The HTML importer fetches remote images, stylesheets and frames (and blocks until they load). Points every
+    /// remote resource URL at nothing; local files, data URLs and plain hyperlinks stay. Returns UTF-8.
+    static func offlineHTML(_ data: Data) -> Data {
+        let utf16 = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+        var s = (utf16 ? String(data: data, encoding: .utf16) : nil) ?? String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .windowsCP1252) ?? String(decoding: data, as: UTF8.self)
+        let remote = #"(?=[a-z][a-z0-9+.\-]*:|//)(?!file:|data:)"#
+        let rules: [(String, String)] = [
+            (#"(?i)<link\b(?=[^>]*\bhref\s*=\s*["']?\s*"# + remote + #")[^>]*>"#, ""),
+            (#"(?i)\b(src|srcset|background|poster|data|lowsrc|dynsrc|xlink:href)(\s*=\s*["']?\s*)"# + remote, "$1$2about:blank#"),
+            (#"(?i)url\(\s*(["']?)\s*"# + remote, "url($1about:blank#"),
+            (#"(?i)@import\s*(["'])\s*"# + remote, "@import $1about:blank#"),
+        ]
+        for (pattern, template) in rules { s = s.replacingOccurrences(of: pattern, with: template, options: .regularExpression) }
+        return Data(s.utf8)
     }
 
     /// Lays an attributed string out on A4 pages with 56 pt margins.
