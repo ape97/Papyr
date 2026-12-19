@@ -34,7 +34,8 @@ case "drag":
     let fl: CGEventFlags = a.count > 6 && a[6] == "opt" ? .maskAlternate : []
     mouse(.leftMouseDown, p1, flags: fl); pause(0.1)
     for i in 1...12 { let t = Double(i) / 12; mouse(.leftMouseDragged, CGPoint(x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t), flags: fl); pause(0.03) }
-    mouse(.leftMouseUp, p2, flags: fl); pause(0.2)
+    for _ in 1...10 { mouse(.leftMouseDragged, p2, flags: fl); pause(0.1) }   // hover so the drop target accepts
+    mouse(.leftMouseUp, p2, flags: fl); pause(0.3)
 case "key":
     let code = CGKeyCode(a[2])!; let fl: CGEventFlags = a.count > 3 && a[3] == "cmd" ? .maskCommand : []
     for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!; e.flags = fl; e.post(tap: .cghidEventTap); pause(0.05) }
