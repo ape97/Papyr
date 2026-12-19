@@ -300,8 +300,7 @@ enum SelfTestFixes {
     private static func printAndCopyGuard(_ check: (Bool, String) -> Void) {
         let f = PDFFile(document: textDoc(pages: 2))
         f.add(Redactor.marksForSearch("SECRETWORD", in: f.pdf).filter { f.pdf.index(for: $0.0) == 0 }, name: "Mark")
-        let view = try? Actions.printView(f, like: nil)
-        let printed = view?.document
+        let printed = try? Actions.printCopy(of: f)
         check(printed?.pageCount == 2 && printed.map { Redactor.pending(in: $0).isEmpty } == true
               && printed?.page(at: 0)?.string?.contains("SECRETWORD") == false && printed?.page(at: 1)?.string?.contains("SECRETWORD") == true,
               "r2-1: print view shows the burned-in copy (marked text gone, rest intact)")
@@ -310,7 +309,7 @@ enum SelfTestFixes {
         g.add(Redactor.marksForSearch("SECRETWORD", in: g.pdf), name: "Mark")
         g.redactionRender = { _, _, _, _ in nil }
         var threw = false
-        do { _ = try Actions.printView(g, like: nil) } catch { threw = true }
+        do { _ = try Actions.printCopy(of: g) } catch { threw = true }
         check(threw, "r2-1: print refuses when a mark cannot be burned in")
         let p0 = f.pdf.page(at: 0)!
         let secret = f.pdf.findString("SECRETWORD", withOptions: []).first { $0.pages.first === p0 }
@@ -340,7 +339,7 @@ enum SelfTestFixes {
             let value = String(styled[r.upperBound..<e])
             check(!value.contains("x.example") && !value.contains("'") && styled.hasSuffix(">t</p>"), "fix3: single-quoted style stays well-formed (\(styled))")
         } else { check(false, "fix3: style attribute lost its quotes (\(styled))") }
-        check(!CloudFile.needsDownload(nil) && !CloudFile.needsDownload(.current) && CloudFile.needsDownload(.notDownloaded) && CloudFile.needsDownload(.downloaded),
+        check(!CloudFile.needsDownload(nil) && !CloudFile.needsDownload(.current) && CloudFile.needsDownload(.notDownloaded) && !CloudFile.needsDownload(.downloaded),
               "fix3: iCloud status mapping (local/current need nothing, placeholders download)")
         // Stub: placeholder becomes current on the third poll; a never-current one times out.
         final class Counter: @unchecked Sendable { var n = 0, started = 0 }

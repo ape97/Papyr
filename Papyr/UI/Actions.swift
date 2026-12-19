@@ -138,9 +138,12 @@ enum Actions {
 
     /// Prints the burned-in copy (pending marks black, text beneath gone), never the open document; "Save as PDF" in
     /// the print panel would otherwise write the covered text. The copy is released when the operation ends.
+    /// The document that gets printed: burned-in and scrubbed; throws when a mark cannot be burned in.
+    static func printCopy(of file: PDFFile) throws -> PDFDocument { try file.detachedCopy().pdf }
+
     static func print(_ ws: Workspace) {
         do {
-            let copy = try ws.file.detachedCopy().pdf
+            let copy = try printCopy(of: ws.file)
             let info = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo.shared
             guard let op = copy.printOperation(for: info, scalingMode: .pageScaleDownToFit, autoRotate: true) else {
                 ws.show(String(localized: "Could not prepare printing."))
@@ -148,21 +151,5 @@ enum Actions {
             }
             op.run()
         } catch { NSAlert(error: error).runModal() }
-    }
-
-    /// Private offscreen view of `detachedCopy()` with the canvas's layout; throws when a mark cannot be burned in.
-    static func printView(_ file: PDFFile, like canvas: PDFView?) throws -> PDFView {
-        let copy = try file.detachedCopy()
-        let view = PDFView(frame: canvas?.bounds ?? NSRect(x: 0, y: 0, width: 600, height: 800))
-        view.document = copy.pdf
-        if let canvas {
-            view.displayMode = canvas.displayMode
-            view.displayBox = canvas.displayBox
-            view.displaysAsBook = canvas.displaysAsBook
-            view.autoScales = canvas.autoScales
-            if !canvas.autoScales { view.scaleFactor = canvas.scaleFactor }
-            if let p = canvas.currentPage, let i = canvas.document?.index(for: p), i != NSNotFound, let q = copy.pdf.page(at: i) { view.go(to: q) }
-        }
-        return view
     }
 }

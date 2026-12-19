@@ -8,11 +8,9 @@ enum CloudFile {
         var errorDescription: String? { String(localized: "“\(name)” did not finish downloading from iCloud. Try again later.") }
     }
 
-    /// A file that is not iCloud-managed (nil) or already current needs nothing.
-    static func needsDownload(_ status: URLUbiquitousItemDownloadingStatus?) -> Bool {
-        guard let status else { return false }
-        return status != .current
-    }
+    /// Only a file with no local data waits for a download; a stale but readable local copy (`.downloaded`, e.g.
+    /// offline) is read as is, and non-iCloud files (nil) need nothing.
+    static func needsDownload(_ status: URLUbiquitousItemDownloadingStatus?) -> Bool { status == .notDownloaded }
 
     static func needsDownload(_ url: URL) -> Bool { needsDownload(status(of: url)) }
 
