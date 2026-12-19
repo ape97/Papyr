@@ -59,6 +59,7 @@ final class CanvasView: PDFView {
 
     func toolChanged() {
         commitEditor()
+        lineSelection = nil
         workspace?.placingDate = false
         if workspace?.tool != .browse { select(nil) }
         window?.invalidateCursorRects(for: self)
@@ -79,7 +80,7 @@ final class CanvasView: PDFView {
 
     func select(_ item: (PDFAnnotation, PDFPage)?) {
         selected = item
-        if item != nil { lineSelection = nil }
+        lineSelection = nil
         workspace?.hasSelectedAnnotation = item != nil
         refresh()
     }
@@ -212,6 +213,7 @@ final class CanvasView: PDFView {
         switch drag {
         case .resize(let t as TextLineAnnotation, let original, _):
             let new = t.bounds, newSize = t.drawFont.pointSize, oldSize = resizeStartSize
+            if new == original && newSize == oldSize { select((t, page)); break }   // click on a handle without dragging
             file.perform(String(localized: "Resize Text"), redo: { t.setSize(newSize); t.bounds = new },
                          undo: { t.setSize(oldSize); t.bounds = original })
             select((t, page))
@@ -393,9 +395,8 @@ final class CanvasView: PDFView {
         // 2. a line of page text
         if let whole = page.selectionForLine(at: p), whole.bounds(for: page).insetBy(dx: -2, dy: -2).contains(p) {
             let sel = LineFitter.segment(whole, on: page, near: p)
-            if sel.bounds(for: page).insetBy(dx: -3, dy: -3).contains(p), var fit = LineFitter.fit(sel, on: page) {
-                if let f = ws.fontOverride { fit.style.font = f }
-                if let c = ws.colorOverride { fit.style.color = c }
+            if sel.bounds(for: page).insetBy(dx: -3, dy: -3).contains(p), let fit = LineFitter.fit(sel, on: page) {
+                ws.fontOverride = nil; ws.colorOverride = nil   // overrides belong to one line, not the next
                 ws.detectedStyle = fit.style
                 lineSelection = (fit, page)
                 if event.clickCount >= 2 { beginEditing(lineFit: fit, page: page); return }
@@ -424,14 +425,28 @@ final class CanvasView: PDFView {
         select((box.box, page))
     }
 
-    /// Applies the context bar's font/colour to the selected text box (with undo).
+    /// Applies the context bar's font/colour to the selected text box. Rapid changes (colour wheel drags) fold into
+    /// one undo step: the registered closures read a shared box that later calls only update.
+    private final class Restyle { var face: NSFont; var color: NSColor; let oldFace: NSFont, oldColor: NSColor, oldBounds: CGRect
+        let anchor: CGPoint; let target: TextLineAnnotation; var at = Date()
+        init(_ t: TextLineAnnotation, face: NSFont, color: NSColor) {
+            target = t; self.face = face; self.color = color; oldFace = t.drawFont; oldColor = t.fontColor ?? .black
+            oldBounds = t.bounds; anchor = t.baseline
+        }
+        func apply() { target.setFace(face); target.fontColor = color; target.bounds = target.frame(for: target.contents ?? "", baseline: anchor) }
+    }
+    private var restyleBurst: Restyle?
+
     func restyleSelectedText(font: NSFont?, color: NSColor?) {
         guard let s = selected, let t = s.annotation as? TextLineAnnotation, let file else { return }
-        let oldFace = t.drawFont, oldColor = t.fontColor ?? .black, oldBounds = t.bounds
-        let face = font ?? oldFace, col = color ?? oldColor
-        let anchor = t.baseline
-        file.perform(String(localized: "Text Style"), redo: { t.setFace(face); t.fontColor = col; t.bounds = t.frame(for: t.contents ?? "", baseline: anchor) },
-                     undo: { t.setFace(oldFace); t.fontColor = oldColor; t.bounds = oldBounds })
+        if let b = restyleBurst, b.target === t, Date().timeIntervalSince(b.at) < 1.5 {
+            if let font { b.face = font }; if let color { b.color = color }
+            b.at = Date(); b.apply(); refresh(); return
+        }
+        let b = Restyle(t, face: font ?? t.drawFont, color: color ?? t.fontColor ?? .black)
+        restyleBurst = b
+        file.perform(String(localized: "Text Style"), redo: { b.apply() },
+                     undo: { b.target.setFace(b.oldFace); b.target.fontColor = b.oldColor; b.target.bounds = b.oldBounds })
         refresh()
     }
 
