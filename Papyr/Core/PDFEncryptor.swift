@@ -47,7 +47,7 @@ enum PDFEncryptor {
         // An unlocked encrypted document re-serializes with its old (RC4) encryption; an empty user password
         // option makes PDFKit write it in the clear so it can be re-encrypted here.
         guard isSupported(userPassword), ownerPassword.map(isSupported) ?? true else { throw Failure.unsupportedPassword }
-        guard let plain = document.dataRepresentation() else { throw Failure.serialization }
+        guard let plain = OutlineWriter.data(document) else { throw Failure.serialization }
         let out: Data
         do {
             out = try encrypt(data: plain, userPassword: userPassword, ownerPassword: ownerPassword, permissions: permissions)

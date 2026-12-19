@@ -1,6 +1,6 @@
 # End-to-end test of papyr-mcp over stdio JSON-RPC. Run via scripts/test-mcp.sh (python3 -I).
 # Usage: mcp_driver.py <binary> <work dir> [corpus dir]. Prints ok/FAIL lines and RESULT: GREEN/RED.
-import base64, glob, json, os, select, struct, subprocess, sys, time, uuid, zlib
+import base64, glob, json, math, os, select, struct, subprocess, sys, time, uuid, zlib
 
 BIN, WORK = sys.argv[1], sys.argv[2]
 CORPUS = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -231,7 +231,8 @@ def main():
             "signature_add", "text_list_lines", "text_replace", "text_move", "region_move", "redact", "form_list", "form_fill", "protect", "unprotect",
             "reduce_size", "convert_to_pdf", "export_images", "metadata_get", "metadata_set", "metadata_strip", "library_search", "compare_pages",
             "pdf_page_sizes", "pages_resize", "pages_stamp", "pdf_watermark", "pages_nup", "pages_booklet", "pages_halve",
-            "pages_remove_blank", "pdf_split", "pdf_extract_images"}
+            "pages_remove_blank", "pdf_split", "pdf_extract_images", "pdf_compare", "outline_get", "outline_set", "outline_generate",
+            "pages_deskew", "pdf_colors", "pdf_flatten", "pdf_rasterize", "pdf_overlay", "pages_poster"}
     check(want <= names, "tools/list has all %d tools" % len(want), want - names)
     bad = [t["name"] for t in tl if not t.get("description") or t["inputSchema"].get("type") != "object" or "annotations" not in t
            or any("description" not in p and "oneOf" not in p for p in t["inputSchema"]["properties"].values())]
@@ -578,6 +579,122 @@ def main():
     r, err, _ = c.call("pages_nup", path=W("prot.pdf"), password="open sesame", per_sheet=2, output=W("prot-nup.pdf"))
     i2, _, _ = c.call("pdf_info", path=W("prot-nup.pdf"))
     check(not err and r.get("protected") and i2["locked"], "pages_nup keeps protection", (r, i2))
+
+    # --- round 2: compare, bookmarks, straighten, colours, flatten, rasterise, overlay, poster ---
+    v1, v2 = W("v1.pdf"), W("v2.pdf")
+    layout_pdf(v1, [(595, 842, txt(b"Alpha one")), (595, 842, txt(b"Same page"))])
+    layout_pdf(v2, [(595, 842, txt(b"Alpha two")), (595, 842, txt(b"Same page"))])
+    r, err, _ = c.call("pdf_compare", path=v1, other_path=v2)
+    check(not err and r["changed_pages"] == 1 and r["pages"][0]["page"] == 1 and r["pages"][0]["added"] == ["two"] and r["pages"][0]["removed"] == ["one"]
+          and r["pages"][0]["regions"] and r["summary"].startswith("1 page changed, 1 words added, 1 removed") and "output" not in r, "pdf_compare report", r)
+    r, err, _ = c.call("pdf_compare", path=v1, other_path=v1)
+    check(not err and r["identical"] and r["changed_pages"] == 0, "pdf_compare identical", r)
+    r, err, _ = c.call("pdf_compare", path=v1, other_path=v2, output=W("cmp.pdf"))
+    check(not err and r["overlay"]["output"] == W("cmp.pdf") and r["overlay"]["pages"] == 1 and "Alpha two" in text_of(c, W("cmp.pdf")), "pdf_compare overlay PDF", r)
+    r, err, _ = c.call("pdf_compare", path=v1, other_path=v2, output=W("cmp.pdf"))
+    check(err and "already exists" in r["_error"], "pdf_compare never overwrites", r)
+    r, err, _ = c.call("pdf_compare", path=v1, other_path=v2, output=v2, overwrite=True)
+    check(err and "input" in r["_error"], "pdf_compare output may not be an input", r)
+    r, err, _ = c.call("compare_pages", path=v1, page=1, other_path=v2)
+    check(not err and r["regions"] and r["regions"][0][1] > 480, "compare_pages reports regions", r)
+
+    r, err, _ = c.call("outline_get", path=lay)
+    check(not err and [e["title"] for e in r["entries"]] == ["Start", "Later"] and [e["page"] for e in r["entries"]] == [1, 4], "outline_get", r)
+    tree = [{"title": "Part", "page": 1, "open": True, "children": [{"title": "Sub", "page": 2, "top": 400}]}, {"title": "Web", "url": "https://example.com/x"}]
+    r, err, _ = c.call("outline_set", path=lay, entries=tree, output=W("bm.pdf"))
+    check(not err and r["bookmarks"] == 3, "outline_set", r)
+    r, err, _ = c.call("outline_get", path=W("bm.pdf"))
+    e = r.get("entries", [])
+    check(not err and len(e) == 2 and e[0]["open"] and e[0]["children"][0]["title"] == "Sub" and e[0]["children"][0]["page"] == 2
+          and abs(e[0]["children"][0]["top"] - 400) < 1 and e[1]["url"] == "https://example.com/x" and r["count"] == 3, "outline_set survives the written file", r)
+    r, err, _ = c.call("outline_set", path=lay, entries=tree, output=W("bm.pdf"))
+    check(err and "already exists" in r["_error"], "outline_set never overwrites", r)
+    for bad, why in [([{"title": "x", "page": 99}], "1 to 6"), ([{"page": 1}], "title"), ([{"title": "x", "page": 1.5}], "whole number"),
+                     ([{"title": "x", "bogus": 1}], "unknown key"), ([{"title": "x", "url": "javascript:alert(1)"}], "http")]:
+        r, err, _ = c.call("outline_set", path=lay, entries=bad, output=W("bad.pdf"))
+        check(err and why in r.get("_error", ""), "outline_set rejects %s" % bad, r)
+    r, err, _ = c.call("outline_set", path=W("bm.pdf"), entries=[], output=W("bm-none.pdf"))
+    r2, _, _ = c.call("outline_get", path=W("bm-none.pdf"))
+    check(not err and r2.get("count") == 0, "outline_set [] removes bookmarks", r2)
+    r, err, _ = c.call("outline_set", path=W("prot.pdf"), password="open sesame", entries=tree, output=W("bm-prot.pdf"))
+    r2, _, _ = c.call("outline_get", path=W("bm-prot.pdf"), password="open sesame")
+    check(not err and r.get("protected") and r2.get("count") == 3, "outline_set on a protected file keeps protection and bookmarks", (r, r2))
+    r, err, _ = c.call("outline_generate", path=doc)
+    check(not err and r["count"] >= 1 and r["candidates"][0]["title"] == "Report" and r["candidates"][0]["level"] == 0 and r["entries"][0]["title"] == "Report",
+          "outline_generate finds the heading", r)
+
+    # Striped "scan" turned by 4 degrees
+    sw, sh, ang = 600, 800, math.radians(4)
+    rows = []
+    for y in range(sh):
+        row = bytearray(b"\xff" * sw)
+        for x in range(sw):
+            dx, dy = x - sw / 2, y - sh / 2
+            u, v = dx * math.cos(ang) - dy * math.sin(ang), dx * math.sin(ang) + dy * math.cos(ang)
+            if -250 < u < 250 and -330 < v < 330 and int(v + 400) % 28 < 9 and int(u + 400) % 50 < 40:
+                row[x] = 20
+        rows.append(b"\x00" + bytes(row))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    open(W("skew.png"), "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", sw, sh, 8, 0, 0, 0, 0))
+                                   + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+    r, err, _ = c.call("convert_to_pdf", path=W("skew.png"), output=W("skew.pdf"))
+    r, err, _ = c.call("pages_deskew", path=W("skew.pdf"), dry_run=True)
+    est = r.get("pages", [{}])[0]
+    check(not err and abs(abs(est.get("angle", 0)) - 4) < 0.5 and est["straightened"] and r["written"] is False, "pages_deskew dry run finds 4 degrees", r)
+    r, err, _ = c.call("pages_deskew", path=W("skew.pdf"))
+    check(not err and r["straightened_pages"] == 1 and r["output"] == W("skew (straightened).pdf"), "pages_deskew writes", r)
+    r, err, _ = c.call("pages_deskew", path=W("skew (straightened).pdf"), dry_run=True)
+    check(not err and abs(r["pages"][0]["angle"]) < 0.5, "pages_deskew result is straight", r)
+    r, err, _ = c.call("pages_deskew", path=W("skew.pdf"))
+    check(err and "already exists" in r["_error"], "pages_deskew never overwrites", r)
+    r, err, _ = c.call("pages_deskew", path=lay, dry_run=True)
+    check(not err and r["would_change"] == 0 and r["pages"][1]["skipped"] == "no_image", "pages_deskew skips vector pages", r)
+
+    r, err, _ = c.call("pdf_colors", path=lay, mode="grayscale", dpi=72, text_layer="keep", pages="1-2")
+    check(not err and r["changed_pages"] == 2 and r["text_layer_pages"] == [1, 2] and "images" in r["note"] and "Alpha one" in text_of(c, r["output"], "1"),
+          "pdf_colors grayscale keeps text", r)
+    r, err, _ = c.call("pdf_colors", path=lay, mode="grayscale")
+    check(err and "already exists" in r["_error"], "pdf_colors never overwrites", r)
+    r, err, _ = c.call("pdf_colors", path=lay, mode="bw", brightness=0.5, output=W("bad.pdf"))
+    check(err and "only applies" in r["_error"], "pdf_colors rejects options of another mode", r)
+    r, err, _ = c.call("pdf_colors", path=lay, mode="invert", dpi=601, output=W("bad.pdf"))
+    check(err and "dpi" in r["_error"], "pdf_colors dpi cap", r)
+    r, err, _ = c.call("pdf_rasterize", path=W("filled.pdf"), dpi=72, text_layer="keep", output=W("raster.pdf"))
+    r2, _, _ = c.call("form_list", path=W("raster.pdf"))
+    check(not err and r["changed_pages"] == 1 and r2.get("count") == 0 and "Form test page" in text_of(c, W("raster.pdf")), "pdf_rasterize burns the form in", (r, r2))
+
+    r, err, _ = c.call("pdf_flatten", path=W("filled.pdf"), output=W("flat2.pdf"))
+    r2, _, _ = c.call("form_list", path=W("flat2.pdf"))
+    check(not err and r["flattened_pages"] == 1 and r2.get("count") == 0 and "Ada Lovelace" in text_of(c, W("flat2.pdf")), "pdf_flatten burns field values in as text", (r, r2))
+    r, err, _ = c.call("pdf_flatten", path=lay, output=W("bad.pdf"))
+    check(err and "Nothing to flatten" in r["_error"], "pdf_flatten without annotations", r)
+    r, err, _ = c.call("pdf_flatten", path=W("filled.pdf"), output=W("flat2.pdf"))
+    check(err and "already exists" in r["_error"], "pdf_flatten never overwrites", r)
+
+    head = W("head.pdf")
+    layout_pdf(head, [(595, 842, b"0 0 1 rg 0 742 595 100 re f BT /F1 30 Tf 72 780 Td (LETTERHEAD) Tj ET")])
+    r, err, _ = c.call("pdf_overlay", path=lay, overlay_path=head)
+    t1 = text_of(c, r.get("output", ""), "1") if not err else ""
+    check(not err and r["overlaid_pages"] == 6 and "LETTERHEAD" in t1 and "Alpha one" in t1, "pdf_overlay letterhead", r)
+    _, _, im = c.call("pdf_render_page", path=r["output"], page=1, dpi=36) if not err else (None, None, [])
+    check(bool(im), "pdf_overlay output renders")
+    r, err, _ = c.call("pdf_overlay", path=lay, overlay_path=head, output=head, overwrite=True)
+    check(err and "input" in r["_error"], "pdf_overlay never writes over the overlay file", r)
+    r, err, _ = c.call("pdf_overlay", path=lay, overlay_path=head, mode="page_by_page", output=W("ov2.pdf"))
+    check(not err and r["overlaid_pages"] == 1, "pdf_overlay page by page", r)
+
+    r, err, _ = c.call("pages_poster", path=lay, page=1)
+    check(not err and r["sheets"] == 4 and r["pages"] == 4 and r["scale_percent"] > 170 and "Alpha one" in text_of(c, r["output"], "1"), "pages_poster 2 x 2", r)
+    r, err, _ = c.call("pages_poster", path=lay, page=1, columns=3, rows=1, keep_document=True, output=W("poster-doc.pdf"))
+    check(not err and r["sheets"] == 3 and r["pages"] == 8, "pages_poster keep_document", r)
+    r, err, _ = c.call("pages_poster", path=lay, page=1, columns=1, rows=1, output=W("bad.pdf"))
+    check(err and "at least 2" in r["_error"], "pages_poster needs 2 sheets", r)
+    r, err, _ = c.call("pages_poster", path=lay, page=99, output=W("bad.pdf"))
+    check(err and "page" in r["_error"], "pages_poster missing page", r)
+    r, err, _ = c.call("pages_poster", path=lay, page=1)
+    check(err and "already exists" in r["_error"], "pages_poster never overwrites", r)
+    check(not os.path.exists(W("bad.pdf")), "no output written on rejected calls")
 
     # --- metadata ---
     r, err, _ = c.call("metadata_set", path=doc, title="Quarterly", author="A. Writer", keywords=["alpha", "beta"], output=W("meta.pdf"))

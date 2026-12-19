@@ -49,7 +49,7 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 
 ## Tools
 
-44 tools in four groups.
+54 tools in five groups.
 
 ### Reading
 
@@ -97,6 +97,21 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 | `pages_remove_blank` | threshold (% ink, default 0.05), keep_annotated, dry_run, pages | `{"path": "/scan.pdf", "dry_run": true}` → `blank_pages` |
 | `pdf_split` | one of every, ranges, odd_even, max_mb (0.01–100000), bookmarks; output_dir | `{"path": "/x.pdf", "bookmarks": true}` → `x (01 Intro).pdf`, … (never overwrites; all parts or none) |
 | `pdf_extract_images` | pages, output_dir, strip_metadata, overwrite | `{"path": "/x.pdf"}` → `x images/page-1-1.jpg` (JPEG stream kept, metadata blocks removed; others PNG) |
+
+### Compare, bookmarks, scans, colours
+
+| Tool | Arguments | Example |
+|---|---|---|
+| `pdf_compare` | other_path, other_password, pages, dpi, text, visual, max_words, output (overlay PDF), overwrite | `{"path": "/v1.pdf", "other_path": "/v2.pdf"}` → `"1 page changed, 1 words added, 1 removed"`, words and regions per changed page |
+| `outline_get` | – | `{"path": "/x.pdf"}` → bookmark tree (title, page, top, open, url, children) |
+| `outline_set` | entries (full tree, `[]` removes all) | `{"path": "/x.pdf", "entries": [{"title": "Intro", "page": 1, "children": [{"title": "Scope", "page": 2}]}]}` |
+| `outline_generate` | pages, limit | `{"path": "/x.pdf"}` → heading candidates (level, font size, bold) + `entries` ready for outline_set; writes nothing |
+| `pages_deskew` | pages, dry_run, min_confidence, min_angle, max_angle, only_scans | `{"path": "/scan.pdf", "dry_run": true}` → angle and confidence per page |
+| `pdf_colors` | mode (grayscale/bw/invert/adjust), threshold, brightness, contrast, saturation, dpi, text_layer (ocr/keep/none), pages | `{"path": "/x.pdf", "mode": "invert"}` (dark mode; pages become images, text stays searchable) |
+| `pdf_rasterize` | dpi, text_layer, burn_annotations, pages | `{"path": "/x.pdf", "dpi": 150}` → image pages with an invisible text layer |
+| `pdf_flatten` | scope (both/forms/annotations), pages | `{"path": "/form.pdf", "scope": "forms"}` → field values become page text (vectors) |
+| `pdf_overlay` | overlay_path, overlay_password, mode (first_page/page_by_page/repeat_last), position (behind/over), scaling, opacity, pages | `{"path": "/letter.pdf", "overlay_path": "/letterhead.pdf"}` |
+| `pages_poster` | page, columns, rows, sheet, landscape, overlap_mm, margin_mm, crop_marks, labels, keep_document | `{"path": "/x.pdf", "page": 1, "columns": 3, "rows": 3}` → 9 A4 sheets with glue strips and crop marks |
 
 ### Editing
 
@@ -168,6 +183,16 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
   without their transparency and flagged `alpha_dropped`. Inline images are not extracted, only counted
   (`inline_images`); CCITT/JBIG2 scans, unsupported colour spaces, images over 64 megapixels and broken size
   entries are counted in `skipped`.
+- `pdf_compare` pairs page k with page k (no detection of moved or inserted pages) and compares content only
+  (annotations ignored); pages with pending redaction marks are refused.
+- PDFKit writes an outline only as it was loaded; Papyr appends the edited outline to the file itself (incremental
+  update, then one clean rewrite). Named destinations and bookmark actions other than page targets and web links
+  are not kept by `outline_set`.
+- `pages_deskew` handles pages that are mostly one image (±15 degrees); the content is redrawn turned, an existing
+  OCR text layer turns with it (no new recognition).
+- `pdf_colors` and `pdf_rasterize` turn pages into images (larger files); the text layer is the page's own text as
+  invisible lines (or OCR), so search works but the exact glyph positions are approximate. Pages with pending
+  redaction marks are refused, as by `pdf_flatten`.
 - `pdf_split` by size is approximate (each page is measured alone, so parts come out smaller than the limit). Part
   names from long range lists are cut (with the part number added) so every file name stays valid.
 

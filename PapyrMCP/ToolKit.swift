@@ -430,7 +430,7 @@ enum Files {
         }
         // an unlocked encrypted document would re-serialize with its old encryption; an empty user password writes it in the clear
         let options: [PDFDocumentWriteOption: Any] = doc.isEncrypted ? [.userPasswordOption: ""] : [:]
-        guard let d = doc.dataRepresentation(options: options) else { throw ToolError("PDFKit could not serialize the document.") }
+        guard let d = OutlineWriter.data(doc, options: options) else { throw ToolError("PDFKit could not serialize the document.") }
         return d
     }
 

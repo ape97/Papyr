@@ -86,12 +86,12 @@ final class PDFFile: ReferenceFileDocument {
             // Re-read a scrubbed copy (XMP, leftovers) when it is readable; a still-locked copy cannot be.
             var source = pdf
             if metaStripped,
-               let raw = pdf.isEncrypted ? pdf.dataRepresentation(options: [PDFDocumentWriteOption.userPasswordOption: ""]) : pdf.dataRepresentation(),
+               let raw = OutlineWriter.data(pdf, options: pdf.isEncrypted ? [PDFDocumentWriteOption.userPasswordOption: ""] : [:]),
                let clean = PDFDocument(data: scrubbed(raw)), !clean.isLocked, !clean.isEncrypted { source = clean }
             let p = protect?.permissions ?? originalPermissions ?? Self.permissions(of: pdf)
             return try PDFEncryptor.encrypt(source, userPassword: password, ownerPassword: nil, permissions: p)
         }
-        guard let data = pdf.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
+        guard let data = OutlineWriter.data(pdf) else { throw CocoaError(.fileWriteUnknown) }
         return scrubbed(data)
     }
 
@@ -117,7 +117,7 @@ final class PDFFile: ReferenceFileDocument {
             guard let d = Importer.pageCopy(pdf) else { throw ExportError.unreadable }
             doc = d
         } else {
-            guard let data = pdf.dataRepresentation(), let d = PDFDocument(data: data) else { throw ExportError.unreadable }
+            guard let data = OutlineWriter.data(pdf), let d = PDFDocument(data: data) else { throw ExportError.unreadable }
             doc = d
         }
         let f = PDFFile(document: doc)

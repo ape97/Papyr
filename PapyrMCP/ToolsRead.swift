@@ -4,6 +4,7 @@ import PDFKit
 enum MCPTools {
     static var all: [MCPTool] {
         ReadTools.all + PageFileTools.all + LayoutTools.all + EditTools.all + SignatureTools.all + FormTools.all + SecurityTools.all + MetadataTools.all
+            + PageTools2MCP.all
     }
 }
 
@@ -254,7 +255,7 @@ enum ReadTools {
 
     static let compare = MCPTool(
         name: "compare_pages", title: "Compare pages visually",
-        description: "Renders two pages (same or different files) and measures how different they look: score 0 = identical, 1 = opposite; changed_fraction = share of pixels that differ clearly. Optionally returns a difference image (changes in red).",
+        description: "Renders two pages (same or different files) and measures how different they look: score 0 = identical, 1 = opposite; changed_fraction = share of pixels that differ clearly; regions = changed areas as [x, y, width, height] (content only, annotations ignored). For whole documents with a word diff see pdf_compare. Optionally returns a difference image (changes in red).",
         properties: S.source.merging([
             "page": S.page,
             "other_path": S.string("Second PDF (absolute path). Default: the same file."),
@@ -280,6 +281,8 @@ enum ReadTools {
         var r: JSON = ["score": Double(sum) / Double(w * h * 255), "changed_fraction": Double(changed) / Double(w * h),
                        "same_size": abs(s1.width - s2.width) < 1 && abs(s1.height - s2.height) < 1, "pixels": [w, h]]
         r["identical"] = changed == 0
+        // Where it changed: grouped regions (display space of the second page, points), as pdf_compare reports them.
+        r["regions"] = PageTools.visualDiff(p1, p2, dpi: dpi).regions.prefix(50).map(Geometry.json)
         var images: [Data] = []
         if try a.bool("diff_image"), let png = Gray.diffImage(a1, a2, w: w, h: h) { images.append(png) }
         return ToolResult(data: r, images: images)
