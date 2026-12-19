@@ -21,7 +21,104 @@ final class ImageStampAnnotation: PDFAnnotation {
         guard let image else { return super.draw(with: box, in: context) }
         context.saveGState()
         context.interpolationQuality = .high
-        context.draw(image, in: bounds)
+        // drawing happens in display space (crop offset, rotation): place the image there, upright for the reader
+        context.draw(image, in: page.map { bounds.applying($0.transform(for: box)) } ?? bounds)
+        context.restoreGState()
+    }
+}
+
+/// Free text drawn with CoreText at an exact baseline and tracking, so a retyped or moved line of page text matches the
+/// original. Still a normal FreeText annotation: movable, resizable, editable; PDFKit stores `draw` as its appearance.
+final class TextLineAnnotation: PDFAnnotation {
+    static let pad: CGFloat = 1
+    var kern: CGFloat = 0
+    var angle = 0                                   // baseline direction on rotated pages
+    private var toPage: CGAffineTransform { LineFitter.rotation(angle) }
+    /// The exact face and size. PDFKit rounds `font` sizes to whole points and maps unregistered (embedded) fonts by
+    /// name to a fallback, so drawing uses this; a later size change through `font` still scales it.
+    var face: NSFont?
+    private var storedSize: CGFloat = 0
+    var drawFont: NSFont {
+        let f = font ?? FontMatcher.fallback.font
+        guard let face else { return f }
+        if abs(f.pointSize - storedSize) < 0.01 { return face }
+        return CTFontCreateCopyWithAttributes(face as CTFont, f.pointSize, nil, nil) as NSFont
+    }
+
+    func setFace(_ f: NSFont) {
+        face = f
+        font = f
+        storedSize = font?.pointSize ?? f.pointSize
+    }
+
+    convenience init(text: String, font: NSFont, color: NSColor, kern: CGFloat, baseline origin: CGPoint, angle: Int = 0) {
+        self.init(bounds: .zero, forType: .freeText, withProperties: nil)
+        self.kern = kern
+        self.angle = angle
+        Annotate.style(self, text: text, font: font, color: color)
+        setFace(font)
+        bounds = frame(for: text, baseline: origin)
+    }
+
+    private func lines(_ text: String) -> [GlyphRun] {
+        let f = drawFont as CTFont, c = fontColor ?? .black
+        return text.components(separatedBy: "\n").map {
+            GlyphRun($0, font: f, color: c, kern: kern) ?? GlyphRun($0, font: FontMatcher.installedLookalike(drawFont) as CTFont, color: c, kern: kern)
+                ?? GlyphRun("", font: f, color: c, kern: 0)!
+        }
+    }
+
+    private var lineHeight: CGFloat { let f = drawFont; return ceil((f.ascender - f.descender + f.leading) * 100) / 100 }
+
+    /// Bounds (page space) that put the first baseline at `origin` (page space).
+    func frame(for text: String, baseline origin: CGPoint) -> CGRect {
+        let f = drawFont
+        let ls = lines(text)
+        let o = origin.applying(toPage.inverted())
+        let width = ls.map(\.advance).max() ?? 0
+        let height = -f.descender + f.ascender + CGFloat(ls.count - 1) * lineHeight
+        let r = CGRect(x: o.x - Self.pad, y: o.y + f.descender - CGFloat(ls.count - 1) * lineHeight - Self.pad,
+                       width: max(width, 4) + 2 * Self.pad, height: height + 2 * Self.pad)
+        return r.applying(toPage)
+    }
+
+    /// Baseline start of the first line inside the current bounds (page space).
+    var baseline: CGPoint {
+        let r = bounds.applying(toPage.inverted())
+        return CGPoint(x: r.minX + Self.pad, y: r.maxY - Self.pad - drawFont.ascender).applying(toPage)
+    }
+
+    /// Same face at another size (keeps the exact embedded face; PDFKit's `font` would round and substitute it).
+    func setSize(_ size: CGFloat) {
+        setFace(CTFontCreateCopyWithAttributes(drawFont as CTFont, size, nil, nil) as NSFont)
+    }
+
+    func duplicate() -> TextLineAnnotation {
+        let c = TextLineAnnotation(text: contents ?? "", font: drawFont, color: fontColor ?? .black, kern: kern, baseline: baseline, angle: angle)
+        c.bounds = bounds
+        return c
+    }
+
+    /// New text keeping the first baseline where it is.
+    func setText(_ text: String) {
+        let o = baseline
+        contents = text
+        bounds = frame(for: text, baseline: o)
+    }
+
+    override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        guard shouldDisplay, let text = contents else { return }
+        context.saveGState()
+        // PDFKit interprets annotation drawing in display space (crop offset, page rotation): map page space onto it
+        if let page { context.concatenate(page.transform(for: box)) }
+        let b = baseline
+        context.translateBy(x: b.x, y: b.y)
+        context.concatenate(toPage)
+        var y: CGFloat = 0
+        for l in lines(text) {
+            l.draw(in: context, at: CGPoint(x: 0, y: y))
+            y -= lineHeight
+        }
         context.restoreGState()
     }
 }
@@ -146,6 +243,12 @@ enum Annotate {
         let w = max(size.width, rect.width + 2)
         let box = textBox(text, origin: CGPoint(x: rect.minX - 1, y: rect.midY - size.height / 2), width: w, font: style.font, color: style.color)
         return (cover, box)
+    }
+
+    /// Replacement for a measured line of page text: cover patch plus text in the measured face, size and tracking.
+    static func lineEdit(_ fit: LineFit, text: String) -> (cover: PDFAnnotation, box: TextLineAnnotation) {
+        let box = TextLineAnnotation(text: text, font: fit.font(for: text), color: fit.style.color, kern: fit.kern, baseline: fit.origin, angle: fit.angle)
+        return (cover(fit.cover, color: fit.background), box)
     }
 
     static func note(at point: CGPoint, text: String) -> PDFAnnotation {

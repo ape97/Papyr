@@ -6,19 +6,8 @@ enum PageSampler {
     /// Most common colour just outside `rect` – the paper colour behind a piece of text.
     static func backgroundColor(page: PDFPage, rect: CGRect) -> NSColor {
         let scale: CGFloat = 2
-        let area = rect.insetBy(dx: -3, dy: -3)
-        let w = max(Int(ceil(area.width * scale)), 4), h = max(Int(ceil(area.height * scale)), 4)
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return .white }
-        ctx.setFillColor(NSColor.white.cgColor)
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        let box = page.bounds(for: .cropBox)
-        ctx.scaleBy(x: scale, y: scale)
-        ctx.translateBy(x: -(area.minX - box.minX), y: -(area.minY - box.minY))
-        page.draw(with: .cropBox, to: ctx)
-
+        guard let r = raster(page: page, rect: rect.insetBy(dx: -3, dy: -3), scale: scale) else { return .white }
+        let w = r.w, h = r.h, data = r.data
         var buckets: [Int: (n: Int, r: Int, g: Int, b: Int)] = [:]
         let ring = 3
         for y in 0..<h {
@@ -34,5 +23,23 @@ enum PageSampler {
         guard let top = buckets.values.max(by: { $0.n < $1.n }), top.n > 0 else { return .white }
         return NSColor(srgbRed: CGFloat(top.r / top.n) / 255, green: CGFloat(top.g / top.n) / 255,
                        blue: CGFloat(top.b / top.n) / 255, alpha: 1)
+    }
+
+    /// sRGB bytes (RGBA, row 0 = top) of a page region in page space, white underneath; rotation-safe.
+    /// `transform` maps the raster's coordinate space to page space (to read sideways text upright).
+    static func raster(page: PDFPage, rect: CGRect, scale: CGFloat, transform: CGAffineTransform = .identity) -> (data: [UInt8], w: Int, h: Int)? {
+        let w = max(Int((rect.width * scale).rounded(.up)), 4), h = max(Int((rect.height * scale).rounded(.up)), 4)
+        var data = [UInt8](repeating: 255, count: w * h * 4)
+        let ok = data.withUnsafeMutableBytes { ptr -> Bool in
+            guard let ctx = CGContext(data: ptr.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.translateBy(x: -rect.minX, y: -rect.minY)
+            ctx.concatenate(transform.inverted())
+            ctx.concatenate(page.transform(for: .cropBox).inverted())     // page.draw applies rotation and crop offset
+            page.draw(with: .cropBox, to: ctx)
+            return true
+        }
+        return ok ? (data, w, h) : nil
     }
 }

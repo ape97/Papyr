@@ -1,23 +1,31 @@
 import Foundation
 import PDFKit
 
-/// Opens Apple Pages files: exports through an installed Pages app, else uses the preview embedded in the package.
+/// The three iWork apps share one package layout and one export script.
+enum IWork {
+    case pages, numbers, keynote
+    var appPrefix: String { switch self { case .pages: "Pages"; case .numbers: "Numbers"; case .keynote: "Keynote" } }
+    var fileExtension: String { switch self { case .pages: "pages"; case .numbers: "numbers"; case .keynote: "key" } }
+}
+
+/// Opens Apple Pages, Numbers and Keynote files: exports through the installed app (started hidden), else uses the
+/// preview embedded in the package.
 enum PagesImporter {
     static let exportTimeout: TimeInterval = 60
 
     /// Pages files are zip packages (or directories); the data is written to a temp file for the tools.
-    static func document(from data: Data) throws -> PDFDocument {
+    static func document(from data: Data, kind: IWork = .pages) throws -> PDFDocument {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("papyr-import-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("input.pages")
+        let file = dir.appendingPathComponent("input." + kind.fileExtension)
         try data.write(to: file)
-        return try document(at: file, workDirectory: dir)
+        return try document(at: file, workDirectory: dir, kind: kind)
     }
 
     /// `useApp: false` skips the Pages export (tests).
-    static func document(at file: URL, workDirectory: URL, useApp: Bool = true) throws -> PDFDocument {
-        if useApp, let app = pagesApp(), let pdf = exportWithApp(app, input: file, workDirectory: workDirectory) { return pdf }
+    static func document(at file: URL, workDirectory: URL, useApp: Bool = true, kind: IWork = .pages) throws -> PDFDocument {
+        if useApp, let app = app(for: kind), let pdf = exportWithApp(app, input: file, workDirectory: workDirectory) { return pdf }
         if let pdfData = embeddedFile("QuickLook/Preview.pdf", in: file), let pdf = PDFDocument(data: pdfData), pdf.pageCount > 0 { return pdf }
         for name in ["preview.jpg", "QuickLook/Thumbnail.jpg"] {
             if let image = embeddedFile(name, in: file), let doc = try? Importer.imageDocument(image) { return doc }
@@ -27,10 +35,12 @@ enum PagesImporter {
 
     // MARK: (a) Pages app
 
-    static func pagesApp() -> URL? {
+    static func pagesApp() -> URL? { app(for: .pages) }
+
+    static func app(for kind: IWork) -> URL? {
         let root = URL(fileURLWithPath: "/Applications")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
-        return names.filter { $0.hasPrefix("Pages") && $0.hasSuffix(".app") }.sorted().first.map { root.appendingPathComponent($0) }
+        return names.filter { $0.hasPrefix(kind.appPrefix) && $0.hasSuffix(".app") }.sorted().first.map { root.appendingPathComponent($0) }
     }
 
     /// The document is closed on every path: after the export and, via the error handler, when it fails.
@@ -69,6 +79,8 @@ enum PagesImporter {
 
     private static func exportWithApp(_ app: URL, input: URL, workDirectory: URL) -> PDFDocument? {
         let output = workDirectory.appendingPathComponent("export.pdf")
+        // Start the app hidden and in the background first, so it never pops up while exporting.
+        _ = run("/usr/bin/open", ["-g", "-j", "-a", app.path], timeout: 15)
         var args: [String] = []
         for line in script { args += ["-e", line] }
         args += [app.path, input.path, output.path]
@@ -83,12 +95,17 @@ enum PagesImporter {
 
     /// Content of one zip member, nil if missing or the archive is not a zip.
     static func embeddedFile(_ member: String, in zip: URL) -> Data? {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: zip.path, isDirectory: &isDir), isDir.boolValue {   // unpacked package
+            let data = try? Data(contentsOf: zip.appendingPathComponent(member))
+            return data?.isEmpty == false ? data : nil
+        }
         guard let data = run("/usr/bin/unzip", ["-p", zip.path, member], timeout: 30), !data.isEmpty else { return nil }
         return data
     }
 
     /// Runs a tool and returns its stdout on exit status 0 (nil on failure or timeout).
-    private static func run(_ path: String, _ args: [String], timeout: TimeInterval) -> Data? {
+    static func run(_ path: String, _ args: [String], timeout: TimeInterval) -> Data? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args

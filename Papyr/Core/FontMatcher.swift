@@ -40,11 +40,48 @@ enum FontMatcher {
         return best?.style
     }
 
+    /// "ABCDEF+Name" -> "Name" (subset prefix of embedded fonts).
+    static func stripSubset(_ name: String) -> String {
+        guard name.count > 7, name[name.index(name.startIndex, offsetBy: 6)] == "+" else { return name }
+        return String(name.dropFirst(7))
+    }
+
+    /// Installed font for a PDF base font name ("Arial,Bold", "TimesNewRomanPSMT", "Helvetica-Bold").
+    static func installed(_ base: String, size: CGFloat) -> NSFont? {
+        let dashed = stripSubset(base).replacingOccurrences(of: ",", with: "-")
+        let names = [dashed, dashed + "MT", dashed.replacingOccurrences(of: "-Bold", with: "-BoldMT"),
+                     dashed.replacingOccurrences(of: "-Italic", with: "-ItalicMT"), dashed + "PSMT", dashed.replacingOccurrences(of: "-", with: "")]
+        for n in names { if let f = NSFont(name: n, size: size) { return f } }
+        return nil
+    }
+
+    /// True if the font has a glyph for every character of the text.
+    static func covers(_ font: NSFont, _ text: String) -> Bool {
+        let chars = Array(text.filter { !$0.isWhitespace }.utf16)
+        guard !chars.isEmpty else { return true }
+        var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+        return CTFontGetGlyphsForCharacters(font as CTFont, chars, &glyphs, chars.count) && !glyphs.contains(0)
+    }
+
+    /// Installed font that looks closest to a (possibly embedded subset) face: same name, else same family/traits.
+    static func installedLookalike(_ font: NSFont) -> NSFont {
+        if let f = installed(font.fontName, size: font.pointSize) { return f }
+        let r = resolve(font)
+        if r.fontName != font.fontName { return r }
+        let traits = NSFontManager.shared.traits(of: font)
+        let cls = (font.fontDescriptor.symbolicTraits.rawValue >> 28) & 0xF              // family class: 1-7 serif kinds
+        let serif = (1...7).contains(cls)
+        let mono = traits.contains(.fixedPitchFontMask)
+        let family = mono ? "Menlo" : serif ? "Times New Roman" : "Helvetica Neue"
+        let weight = traits.contains(.boldFontMask) ? 9 : 5
+        return NSFontManager.shared.font(withFamily: family, traits: traits.intersection([.boldFontMask, .italicFontMask]), weight: weight, size: font.pointSize)
+            ?? NSFont.systemFont(ofSize: font.pointSize)
+    }
+
     /// Map PDF/subset names to an installed font, keeping weight and slant.
     static func resolve(_ font: NSFont) -> NSFont {
-        var name = font.fontName
-        if name.count > 7, name[name.index(name.startIndex, offsetBy: 6)] == "+" { name = String(name.dropFirst(7)) }
-        if let f = NSFont(name: name, size: font.pointSize) { return f }
+        let name = stripSubset(font.fontName)
+        if let f = installed(name, size: font.pointSize) { return f }
         let lower = name.lowercased()
         var traits: NSFontTraitMask = []
         if lower.contains("bold") || lower.contains("black") || lower.contains("heavy") { traits.insert(.boldFontMask) }

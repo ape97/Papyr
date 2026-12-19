@@ -16,7 +16,11 @@ enum OCR {
     /// Upright bitmap of the page content (no annotations), `dpi` resolution.
     static func render(_ page: PDFPage, dpi: CGFloat) -> CGImage? {
         guard let ref = page.pageRef else { return nil }
-        let size = PageGeometry.displaySize(page)
+        return render(ref: ref, size: PageGeometry.displaySize(page), dpi: dpi)
+    }
+
+    /// Same from the raw page reference, so it can run off the main thread.
+    static func render(ref: CGPDFPage, size: CGSize, dpi: CGFloat) -> CGImage? {
         var scale = dpi / 72
         let maxPixels: CGFloat = 50_000_000
         if size.width * size.height * scale * scale > maxPixels { scale = sqrt(maxPixels / (size.width * size.height)) }
@@ -32,12 +36,31 @@ enum OCR {
         return ctx.makeImage()
     }
 
+    /// System languages plus English, limited to what Vision supports for accurate recognition.
+    static let languages: [String] = {
+        let probe = VNRecognizeTextRequest()
+        probe.recognitionLevel = .accurate
+        let supported = (try? probe.supportedRecognitionLanguages()) ?? []
+        var out: [String] = []
+        for want in Locale.preferredLanguages + ["en-US"] {
+            let code = Locale(identifier: want).language.languageCode?.identifier ?? want
+            if let hit = supported.first(where: { $0 == want }) ?? supported.first(where: { $0.hasPrefix(code + "-") || $0 == code }), !out.contains(hit) {
+                out.append(hit)
+            }
+        }
+        return out
+    }()
+
     /// Runs Vision on a bitmap; `size` is the page size in points the result is mapped onto.
-    static func recognize(_ image: CGImage, pageSize size: CGSize) -> [OCRLine] {
+    /// `fast` trades accuracy for speed (huge pages in the background pass).
+    static func recognize(_ image: CGImage, pageSize size: CGSize, fast: Bool = false) -> [OCRLine] {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = fast ? .fast : .accurate
         request.usesLanguageCorrection = true
-        request.automaticallyDetectsLanguage = true
+        if !fast {
+            request.automaticallyDetectsLanguage = true
+            if !languages.isEmpty { request.recognitionLanguages = languages }
+        }
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do { try handler.perform([request]) } catch { return [] }
         return (request.results ?? []).compactMap { obs in
@@ -66,10 +89,9 @@ enum OCR {
         ctx.restoreGState()
     }
 
-    /// New page = original page content (still vector / original image) + invisible recognised text.
-    static func searchablePage(from page: PDFPage, lines: [OCRLine]) -> PDFPage? {
-        guard let ref = page.pageRef else { return nil }
-        let size = PageGeometry.displaySize(page)
+    /// PDF bytes of one page = original content (still vector / original image) + invisible recognised text.
+    /// Works off the main thread (only touches the page reference).
+    static func searchablePageData(ref: CGPDFPage, size: CGSize, lines: [OCRLine]) -> Data? {
         var box = CGRect(origin: .zero, size: size)
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data as CFMutableData),
@@ -82,7 +104,14 @@ enum OCR {
         drawInvisibleText(lines, in: ctx)
         ctx.endPDFPage()
         ctx.closePDF()
-        guard let new = PDFDocument(data: data as Data)?.page(at: 0) else { return nil }
+        return data as Data
+    }
+
+    /// New page = original page content + invisible recognised text, annotations carried over.
+    static func searchablePage(from page: PDFPage, lines: [OCRLine]) -> PDFPage? {
+        guard let ref = page.pageRef,
+              let data = searchablePageData(ref: ref, size: PageGeometry.displaySize(page), lines: lines),
+              let new = PDFDocument(data: data)?.page(at: 0) else { return nil }
         moveAnnotations(from: page, to: new)
         return new
     }

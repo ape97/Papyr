@@ -39,18 +39,22 @@ enum SelfTestCorpus {
                         if let s = page.selectionForLine(at: CGPoint(x: x, y: y)), (s.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 8 { line = s; break outer }
                     }
                 }
-                if let sel = line, let text = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines), let style = FontMatcher.style(of: sel) {
-                    let rect = sel.bounds(for: page)
-                    let before = renderRegion(page, rect.insetBy(dx: -4, dy: -4))
-                    let bg = PageSampler.backgroundColor(page: page, rect: rect)
-                    let edit = Annotate.lineEdit(rect: rect, text: text, style: style, background: bg)
+                if let whole = line, case let sel = LineFitter.segment(whole, on: page), let fit = LineFitter.fit(sel, on: page) {
+                    let rect = sel.bounds(for: page).insetBy(dx: -4, dy: -4)
+                    let before = renderRegion(page, rect)
+                    let edit = Annotate.lineEdit(fit, text: fit.text)
                     page.addAnnotation(edit.cover); page.addAnnotation(edit.box)
-                    let after = renderRegion(page, rect.insetBy(dx: -4, dy: -4))
+                    let after = renderRegion(page, rect)
                     page.removeAnnotation(edit.box); page.removeAnnotation(edit.cover)
                     if let b = before, let a = after, b.count == a.count, !b.isEmpty {
                         let diff = zip(b, a).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(b.count) / 255
                         fidelity.append(diff)
-                        row.notes.append(String(format: "font %@, retype diff %.3f", style.font.fontName, diff))
+                        row.notes.append(String(format: "font %@ %.1f pt, retype diff %.3f", fit.style.font.fontName, fit.style.font.pointSize, diff))
+                        if let out = ProcessInfo.processInfo.environment["PAPYR_CORPUS_DIFF"] {
+                            let stem = URL(fileURLWithPath: out).appendingPathComponent(url.deletingPathExtension().lastPathComponent).path
+                            let w = max(Int((rect.width * 2).rounded(.up)), 4), h = max(Int((rect.height * 2).rounded(.up)), 4)
+                            writeGray(b, w, h, stem + "-before.png"); writeGray(a, w, h, stem + "-after.png")
+                        }
                     }
                 } else { row.notes.append("no text line found") }
 
@@ -107,17 +111,19 @@ enum SelfTestCorpus {
         (0..<doc.pageCount).reduce(0) { $0 + ((doc.page(at: $1)?.string ?? "").lowercased().components(separatedBy: word.lowercased()).count - 1) }
     }
 
-    /// Grayscale bytes of a page region at 2x.
+    /// Grayscale bytes of a page region (page space, rotation-safe) at 2x.
     static func renderRegion(_ page: PDFPage, _ rect: CGRect) -> [UInt8]? {
-        let s: CGFloat = 2
-        let w = max(Int(rect.width * s), 4), h = max(Int(rect.height * s), 4)
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
-        ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        ctx.scaleBy(x: s, y: s)
-        let box = page.bounds(for: .cropBox)
-        ctx.translateBy(x: -(rect.minX - box.minX), y: -(rect.minY - box.minY))
-        page.draw(with: .cropBox, to: ctx)
-        guard let d = ctx.data else { return nil }
-        return Array(UnsafeBufferPointer(start: d.assumingMemoryBound(to: UInt8.self), count: w * h))
+        guard let r = PageSampler.raster(page: page, rect: rect, scale: 2) else { return nil }
+        return (0..<(r.w * r.h)).map { i in
+            UInt8((Int(r.data[i * 4]) * 299 + Int(r.data[i * 4 + 1]) * 587 + Int(r.data[i * 4 + 2]) * 114) / 1000)
+        }
+    }
+
+    static func writeGray(_ g: [UInt8], _ w: Int, _ h: Int, _ path: String) {
+        guard g.count == w * h, let provider = CGDataProvider(data: Data(g) as CFData),
+              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                                bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return }
+        try? NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 }

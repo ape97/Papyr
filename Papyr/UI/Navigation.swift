@@ -85,3 +85,20 @@ struct OutlineList: View {
         .listStyle(.sidebar)
     }
 }
+
+/// Small unobtrusive chip while scanned pages are recognized in the background.
+struct OCRChip: View {
+    let done: Int
+    let total: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text("Recognizing text… \(min(done + 1, total))/\(total)").font(.caption).monospacedDigit()
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .glassEffect(.regular, in: .capsule)
+        .allowsHitTesting(false)
+        .accessibilityLabel("Recognizing text, page \(min(done + 1, total)) of \(total)")
+    }
+}

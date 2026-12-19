@@ -63,6 +63,7 @@ struct PapyrApp: App {
             .defaultSize(width: 760, height: 860)
         Window("PDF Library", id: "library") { LibraryView() }
             .defaultSize(width: 900, height: 640)
+        Settings { SettingsView() }
     }
 }
 

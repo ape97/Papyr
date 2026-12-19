@@ -247,6 +247,9 @@ enum SelfTest {
         SelfTestComposer.run(check)
         SelfTestUX.run(check)
         SelfTestSecurity.run(check)
+        SelfTestText.run(check)
+        SelfTestFormats.run(check)
+        await SelfTestOCR.run(check)
 
         if let dir = ProcessInfo.processInfo.environment["PAPYR_CORPUS"] {
             await SelfTestCorpus.run(dir: URL(fileURLWithPath: dir), check: check)

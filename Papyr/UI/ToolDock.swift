@@ -54,15 +54,25 @@ struct ContextBar: View {
             case .text:
                 bar {
                     if let s = ws.detectedStyle {
-                        Label(s.displayName, systemImage: "textformat").font(.callout)
+                        Menu {
+                            ForEach(textFamilies(s.font), id: \.self) { fam in
+                                Button(fam) { setFont(NSFontManager.shared.convert(ws.fontOverride ?? s.font, toFamily: fam)) }
+                            }
+                        } label: { Label(s.displayName, systemImage: "textformat") }
+                            .menuStyle(.borderlessButton).fixedSize().help("Font")
                         Stepper(value: Binding(get: { s.font.pointSize }, set: { v in
-                            var f = ws.fontOverride ?? s.font
-                            f = NSFontManager.shared.convert(f, toSize: v)
-                            ws.fontOverride = f; ws.detectedStyle?.font = f
-                        }), in: 5...96) { EmptyView() }.labelsHidden()
-                        if ws.fontOverride != nil { Button("Auto") { ws.fontOverride = nil }.buttonStyle(.borderless) }
+                            setFont(CTFontCreateCopyWithAttributes((ws.fontOverride ?? s.font) as CTFont, v, nil, nil) as NSFont)
+                        }), in: 4...144) { EmptyView() }.labelsHidden().help("Size")
+                        ColorPicker("", selection: Binding(get: { Color(nsColor: s.color) }, set: { c in
+                            let n = NSColor(c); ws.colorOverride = n; ws.detectedStyle?.color = n
+                            ws.canvas?.restyleSelectedText(font: nil, color: n)
+                        })).labelsHidden().help("Text Colour")
+                        if ws.fontOverride != nil || ws.colorOverride != nil {
+                            Button("Auto") { ws.fontOverride = nil; ws.colorOverride = nil }.buttonStyle(.borderless)
+                        }
+                        Text("Drag to move · Double-click to edit").font(.callout).foregroundStyle(.secondary)
                     } else {
-                        Text("Click text to edit it, or click empty space to add text in the page's font.").font(.callout).foregroundStyle(.secondary)
+                        Text("Click text to pick it, drag to move, double-click to edit; click empty space to add text.").font(.callout).foregroundStyle(.secondary)
                     }
                 }
             case .markup:
@@ -107,6 +117,19 @@ struct ContextBar: View {
             }
         }
         .transition(.scale(scale: 0.96).combined(with: .opacity))
+    }
+
+    private func setFont(_ f: NSFont) {
+        ws.fontOverride = f; ws.detectedStyle?.font = f
+        ws.canvas?.restyleSelectedText(font: f, color: nil)
+    }
+
+    /// Detected family first, then common installed families.
+    private func textFamilies(_ font: NSFont) -> [String] {
+        let common = ["Helvetica Neue", "Helvetica", "Arial", "Times New Roman", "Georgia", "Avenir Next", "Courier New", "Menlo"]
+        let installed = Set(NSFontManager.shared.availableFontFamilies)
+        let detected = FontMatcher.installedLookalike(font).familyName
+        return ([detected].compactMap { $0 } + common).filter { installed.contains($0) }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
     }
 
     private func bar<C: View>(@ViewBuilder _ content: () -> C) -> some View {

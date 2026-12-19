@@ -32,6 +32,7 @@ struct ContentView: View {
                 ToolDock(ws: ws).padding(.bottom, 16)
                 PageChip(ws: ws).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(16)
                 if ws.hasForm && ws.tool == .browse { FormHint().frame(maxHeight: .infinity, alignment: .top).padding(.top, 12) }
+                if let p = ws.ocrProgress { OCRChip(done: p.done, total: p.total).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(12).transition(.opacity) }
                 if let busy = ws.busy { busyOverlay(busy) }
                 if let toast = ws.toast {
                     Text(toast).padding(.horizontal, 16).padding(.vertical, 9).glassEffect(.regular, in: .capsule)
@@ -56,8 +57,10 @@ struct ContentView: View {
         .sheet(isPresented: $ws.showSaveSheet) { SaveSheet(ws: ws) }
         .onAppear {
             ws.refreshRedactionCount()
+            ws.startAutoOCR()
             if ProcessInfo.processInfo.environment["PAPYR_LIBRARY"] != nil { openWindow(id: "library") }   // snapshot hook
         }
+        .onDisappear { ws.stopAutoOCR() }
         .navigationTitle(file.convertedFrom == nil ? "" : String(localized: "Converted – Save as PDF"))
     }
 
@@ -154,7 +157,7 @@ struct ContentView: View {
         if file.pdf.unlock(withPassword: passwordTry) {
             file.unlockPassword = passwordTry   // saving re-encrypts with it
             file.liftRestrictionsAfterUnlock()
-            file.notify(pages: true); ws.pagesChanged()
+            file.notify(pages: true); ws.pagesChanged(); ws.startAutoOCR()
         } else {
             unlockFailed = true
         }

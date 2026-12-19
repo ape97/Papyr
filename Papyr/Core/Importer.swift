@@ -21,15 +21,72 @@ enum Importer {
     }
 
     static func document(from data: Data, type: UTType) throws -> PDFDocument {
-        if type.conforms(to: .pdf) {
+        switch Formats.kind(of: type) {
+        case .pdf:
             guard let doc = PDFDocument(data: data) else { throw CocoaError(.fileReadCorruptFile) }
             return doc
+        case .svg: return try svgDocument(data)
+        case .postScript: return try PostScriptImporter.document(from: data)
+        case .table: return try CSVRenderer.document(from: data, delimiter: type.conforms(to: .tabSeparatedText) ? "\t" : nil)
+        case .epub: return try EPUBImporter.document(from: data)
+        case .iwork(let kind): return try PagesImporter.document(from: data, kind: kind)
+        case .image: return try imageDocument(data)
+        case .rtfd, .text: return try textDocument(data, type: type)
         }
-        if type.conforms(to: .image) { return try imageDocument(data) }
-        if type.identifier == "com.apple.iwork.pages.sffpages" || type.preferredFilenameExtension == "pages" {
-            return try PagesImporter.document(from: data)
+    }
+
+    /// File or package on disk (RTFD and unpacked iWork packages are directories).
+    static func document(at url: URL) throws -> PDFDocument {
+        let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            ?? UTType(filenameExtension: url.pathExtension) ?? .data
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+            return try document(from: try FileWrapper(url: url), type: type)
         }
-        return try textDocument(data, type: type)
+        return try document(from: try Data(contentsOf: url), type: type)
+    }
+
+    /// Document packages arrive as directory wrappers.
+    static func document(from wrapper: FileWrapper, type: UTType) throws -> PDFDocument {
+        if wrapper.isRegularFile, let data = wrapper.regularFileContents { return try document(from: data, type: type) }
+        guard wrapper.isDirectory else { throw CocoaError(.fileReadCorruptFile) }
+        switch Formats.kind(of: type) {
+        case .rtfd:
+            guard let text = NSAttributedString(rtfdFileWrapper: wrapper, documentAttributes: nil) else { throw CocoaError(.fileReadCorruptFile) }
+            return paginate(text)
+        case .iwork(let kind):
+            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("papyr-import-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let package = dir.appendingPathComponent("input." + kind.fileExtension)
+            try wrapper.write(to: package, options: [], originalContentsURL: nil)
+            return try PagesImporter.document(at: package, workDirectory: dir, kind: kind)
+        default:
+            throw CocoaError(.fileReadCorruptFile)
+        }
+    }
+
+    /// SVG stays vector: the NSImage SVG representation is drawn straight into the PDF page.
+    static func svgDocument(_ data: Data) throws -> PDFDocument {
+        guard let image = NSImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
+        var size = image.size
+        if size.width < 1 || size.height < 1 || size.width > 20000 || size.height > 20000 { size = CGSize(width: 512, height: 512) }
+        let k = 842 / max(size.width, size.height)
+        let page = CGSize(width: size.width * k, height: size.height * k)
+        var box = CGRect(origin: .zero, size: page)
+        let out = NSMutableData()
+        guard let consumer = CGDataConsumer(data: out as CFMutableData), let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        ctx.beginPDFPage(nil)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(in: box)
+        NSGraphicsContext.restoreGraphicsState()
+        ctx.endPDFPage()
+        ctx.closePDF()
+        guard let doc = PDFDocument(data: out as Data), doc.pageCount > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        return doc
     }
 
     // MARK: Blank
@@ -93,7 +150,8 @@ enum Importer {
         var docType: NSAttributedString.DocumentType = .plain
         let ext = type.preferredFilenameExtension?.lowercased()
         let isMarkdown = type.identifier == "net.daringfireball.markdown" || ext == "md" || ext == "markdown"
-        if type.conforms(to: .rtf) { docType = .rtf }
+        if type.conforms(to: .rtfd) { docType = .rtfd }
+        else if type.conforms(to: .rtf) { docType = .rtf }
         else if type.conforms(to: .html) { docType = .html }
         else if type.identifier == "org.openxmlformats.wordprocessingml.document" { docType = .officeOpenXML }
         else if type.identifier == "com.microsoft.word.doc" { docType = .docFormat }

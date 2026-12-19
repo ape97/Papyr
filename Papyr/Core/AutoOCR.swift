@@ -1,0 +1,136 @@
+import AppKit
+import PDFKit
+
+/// Silent text recognition for scanned pages: finds pages without a text layer, recognizes them in the background
+/// (visible page first, then its neighbours, then the rest) and swaps them in without touching undo or the dirty state.
+@MainActor
+final class AutoOCR {
+    static let defaultsKey = "autoOCR"
+    static var enabled: Bool { UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true }
+
+    /// Documents above this size are only handled around the visible page, as pages come into view.
+    static let wholeDocumentLimit = 150
+    static let lazyReach = 12
+    static let maxConcurrent = 2
+    nonisolated static let dpi: CGFloat = 200
+    nonisolated static let fastAbovePixels = 4_000_000
+
+    let file: PDFFile
+    var currentPage: () -> Int = { 0 }
+    var isPaused: () -> Bool = { false }
+    /// (done, total) while work is pending, nil when finished.
+    var onProgress: ((Int, Int)?) -> Void = { _ in }
+    var swap: (PDFPage, PDFPage) -> Bool
+    /// Page indices in the order work started (tests, diagnostics).
+    private(set) var startOrder: [Int] = []
+    private(set) var recognizedPages = 0
+
+    private var handled = Set<ObjectIdentifier>()
+    private var retries = [ObjectIdentifier: Int]()
+    private var total = 0, finished = 0
+    private var task: Task<Void, Never>?
+    private var running = false
+
+    init(file: PDFFile) {
+        self.file = file
+        swap = { [unowned file] old, new in file.replaceSilently(old, with: new) }
+    }
+
+    /// Starts (or continues) the background pass; cheap to call whenever the visible page or the page list changes.
+    func kick() {
+        guard Self.enabled, !running, !file.pdf.isLocked else { return }
+        task = Task(priority: .utility) { [weak self] in await self?.drain() }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+    }
+
+    private struct Result: @unchecked Sendable {
+        var page: PDFPage
+        var ref: CGPDFPage
+        var size: CGSize
+        var annotations: Int
+        var data: Data?
+    }
+
+    /// Runs until nothing is left in reach. Returns when done or cancelled.
+    func drain() async {
+        guard !running else { return }
+        running = true
+        defer { running = false }
+        await withTaskGroup(of: Result.self) { group in
+            var inflight = 0
+            while !Task.isCancelled {
+                while inflight < Self.maxConcurrent, Self.enabled, !isPaused(), let page = await nextPage() {
+                    guard let ref = page.pageRef else { continue }
+                    let size = PageGeometry.displaySize(page)
+                    let wrapped = Result(page: page, ref: ref, size: size, annotations: page.annotations.count, data: nil)
+                    startOrder.append(file.pdf.index(for: page))
+                    inflight += 1
+                    publish()
+                    group.addTask(priority: .utility) {
+                        var out = wrapped
+                        guard let image = OCR.render(ref: out.ref, size: out.size, dpi: AutoOCR.dpi) else { return out }
+                        let fast = image.width * image.height > AutoOCR.fastAbovePixels
+                        let lines = OCR.recognize(image, pageSize: out.size, fast: fast)
+                        if !lines.isEmpty { out.data = OCR.searchablePageData(ref: out.ref, size: out.size, lines: lines) }
+                        return out
+                    }
+                }
+                if inflight == 0 {
+                    if !Self.enabled { break }
+                    if isPaused() { try? await Task.sleep(for: .milliseconds(400)); continue }
+                    break
+                }
+                guard let result = await group.next() else { break }
+                inflight -= 1
+                apply(result)
+                publish()
+            }
+            group.cancelAll()
+            while await group.next() != nil {}
+        }
+        if finished >= total { total = 0; finished = 0; onProgress(nil) }
+    }
+
+    private func publish() { if total > 0 { onProgress((finished, total)) } }
+
+    private func apply(_ r: Result) {
+        let id = ObjectIdentifier(r.page)
+        defer { finished += 1 }
+        guard let data = r.data, let new = PDFDocument(data: data)?.page(at: 0) else { return }
+        // The user touched the page meanwhile: drop the result and look at the page again later.
+        if r.page.annotations.count != r.annotations || isPaused() {
+            if retries[id, default: 0] < 2 { retries[id, default: 0] += 1; handled.remove(id) }
+            return
+        }
+        OCR.moveAnnotations(from: r.page, to: new)
+        if swap(r.page, new) { recognizedPages += 1 }
+    }
+
+    /// Nearest page that still needs recognition: visible page, then forward/backward neighbours.
+    private func nextPage() async -> PDFPage? {
+        let pdf = file.pdf
+        let n = pdf.pageCount
+        guard n > 0 else { return nil }
+        let c = min(max(currentPage(), 0), n - 1)
+        let reach = n > Self.wholeDocumentLimit ? Self.lazyReach : n
+        var checks = 0
+        for d in 0...reach {
+            for index in d == 0 ? [c] : [c + d, c - d] where index >= 0 && index < n {
+                guard let page = pdf.page(at: index) else { continue }
+                let id = ObjectIdentifier(page)
+                if handled.contains(id) { continue }
+                handled.insert(id)
+                if file.isTouched(page) || OCR.hasText(page) { continue }
+                total += 1
+                return page
+            }
+            checks += 1
+            if checks % 6 == 0 { await Task.yield(); if Task.isCancelled { return nil } }
+        }
+        return nil
+    }
+}

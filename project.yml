@@ -33,7 +33,7 @@ targets:
         NSHumanReadableCopyright: © 2026 ape97
         NSSupportsAutomaticTermination: false
         CFBundleLocalizations: [en]
-        NSAppleEventsUsageDescription: Papyr asks Pages to convert Pages documents to PDF when you open them.
+        NSAppleEventsUsageDescription: Papyr asks Pages, Numbers or Keynote to convert their documents to PDF when you open them.
         CFBundleDocumentTypes:
           - CFBundleTypeName: PDF Document
             CFBundleTypeRole: Editor
@@ -46,7 +46,23 @@ targets:
           - CFBundleTypeName: Text Document
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
-            LSItemContentTypes: [public.rtf, public.plain-text, public.html, org.openxmlformats.wordprocessingml.document, com.microsoft.word.doc, net.daringfireball.markdown, org.oasis-open.opendocument.text, com.apple.iwork.pages.sffpages]
+            LSItemContentTypes: [public.rtf, public.plain-text, public.html, org.openxmlformats.wordprocessingml.document, com.microsoft.word.doc, net.daringfireball.markdown, org.oasis-open.opendocument.text, com.apple.iwork.pages.sffpages, public.rtfd, com.apple.rtfd]
+          - CFBundleTypeName: Table or Presentation
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.comma-separated-values-text, public.tab-separated-values-text, com.apple.iwork.numbers.sffnumbers, com.apple.iwork.keynote.sffkey]
+          - CFBundleTypeName: E-book
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [org.idpf.epub-container]
+          - CFBundleTypeName: PostScript
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.adobe.postscript, com.adobe.encapsulated-postscript]
+          - CFBundleTypeName: SVG Image
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.svg-image]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.ape97.papyr

@@ -85,6 +85,7 @@ final class Workspace {
     var color: NSColor = NSColor(srgbRed: 1, green: 0.86, blue: 0.2, alpha: 1)
     var lineWidth: CGFloat = 3
     var fontOverride: NSFont?
+    var colorOverride: NSColor?
     var detectedStyle: TextStyle?
     var cropAllPages = false
     var selectedSignature: SavedSignature?
@@ -98,7 +99,10 @@ final class Workspace {
     var hasForm = false
     var displayMode: PDFDisplayMode = .singlePageContinuous { didSet { canvas?.displayMode = displayMode; canvas?.refresh() } }
 
-    var currentPage = 0
+    var currentPage = 0 { didSet { if currentPage != oldValue { autoOCR?.kick() } } }
+    /// Background text recognition progress (done, total); nil when idle.
+    var ocrProgress: (done: Int, total: Int)?
+    @ObservationIgnored var autoOCR: AutoOCR?
     var pagesRevision = 0
     var contentRevision = 0
     var selectedPages: Set<ObjectIdentifier> = []
@@ -147,6 +151,40 @@ final class Workspace {
         refreshForm()
     }
 
+    /// Starts silent text recognition for scanned pages (once per window).
+    func startAutoOCR() {
+        if autoOCR == nil {
+            let auto = AutoOCR(file: file)
+            auto.currentPage = { [weak self] in self?.currentPage ?? 0 }
+            auto.isPaused = { [weak self] in self?.busy != nil }
+            auto.onProgress = { [weak self] p in
+                withAnimation(.easeInOut(duration: 0.3)) { self?.ocrProgress = p.map { (done: $0.0, total: $0.1) } }
+            }
+            auto.swap = { [weak self] old, new in self?.swapPageKeepingView(old, new) ?? false }
+            autoOCR = auto
+        }
+        autoOCR?.kick()
+    }
+
+    func stopAutoOCR() {
+        autoOCR?.cancel()
+        ocrProgress = nil
+    }
+
+    /// Swaps a rebuilt page in and keeps the reader exactly where they were.
+    private func swapPageKeepingView(_ old: PDFPage, _ new: PDFPage) -> Bool {
+        let before = canvas?.currentDestination
+        guard file.replaceSilently(old, with: new) else { return false }
+        canvas?.layoutDocumentView()
+        if let before, let page = before.page {
+            let target = PDFDestination(page: page === old ? new : page, at: before.point)
+            if let now = canvas?.currentDestination, now.page === target.page, abs(now.point.y - target.point.y) < 1 { /* unchanged */ }
+            else { canvas?.go(to: target) }
+        }
+        canvas?.refresh()
+        return true
+    }
+
     func refreshUndo() {
         canUndo = file.history.canUndo
         canRedo = file.history.canRedo
@@ -177,6 +215,7 @@ final class Workspace {
         refreshRedactionCount()
         refreshUndo()
         refreshForm()
+        autoOCR?.kick()
     }
 
     func contentChanged() {
