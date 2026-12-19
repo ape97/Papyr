@@ -73,14 +73,14 @@ extension PDFFile {
     }
 
     /// Embedded images of `pages` (0-based, nil = all), read from the export copy (pending redactions burned in).
-    func extractImages(pages: [Int]? = nil) throws -> (images: [PageTools.ExtractedImage], skipped: Int) {
+    func extractImages(pages: [Int]? = nil, stripMetadata: Bool = true) throws -> (images: [PageTools.ExtractedImage], skipped: Int, inline: Int) {
         let list = try PageTools.indices(pages, in: pdf)
         let copy = try detachedCopy(pages: list.compactMap { pdf.page(at: $0) })
-        let r = try PageTools.extractImages(copy.pdf)
+        let r = try PageTools.extractImages(copy.pdf, stripMetadata: stripMetadata)
         let images = r.images.map {
             PageTools.ExtractedImage(page: list[$0.page], number: $0.number, data: $0.data, isJPEG: $0.isJPEG,
-                                     pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight)
+                                     pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight, alphaDropped: $0.alphaDropped)
         }
-        return (images, r.skipped)
+        return (images, r.skipped, r.inline)
     }
 }

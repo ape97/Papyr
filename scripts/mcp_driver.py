@@ -113,6 +113,22 @@ def form_pdf(path):
     open(path, "wb").write(out)
 
 
+def pdf_stream(body, extra=b""):
+    return b"<< /Length %d %s>>\nstream\n" % (len(body), extra) + body + b"\nendstream"
+
+
+def write_pdf(path, objs):
+    out = b"%PDF-1.7\n"
+    offs = []
+    for n, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % n + o + b"\nendobj\n"
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+    open(path, "wb").write(out)
+
+
 def layout_pdf(path, pages, outline=()):
     """Pages of (width, height, content); every page lists one 4x3 RGB image; top-level bookmarks (title, page index)."""
     objs = []
@@ -401,6 +417,55 @@ def main():
     check(err and "already exists" in r["_error"], "pdf_extract_images refuses existing files", r)
     r, err, _ = c.call("pdf_extract_images", path=lay, overwrite=True)
     check(not err and r["count"] == 1, "pdf_extract_images overwrite", r)
+    # hostile numbers: every numeric argument of the page tools gives a tool error, never a crash
+    num_args = {"pages_resize": ["width", "height", "margin"], "pages_stamp": ["font_size", "margin", "first_number"],
+                "pdf_watermark": ["font_size", "image_scale", "angle", "opacity"], "pages_nup": ["per_sheet", "margin", "gutter"],
+                "pages_booklet": ["margin", "gutter"], "pages_remove_blank": ["threshold"], "pdf_split": ["every", "max_mb"]}
+    base = {"pages_resize": {}, "pages_stamp": {"footer_center": "x"}, "pdf_watermark": {"text": "x"}, "pages_nup": {}, "pages_booklet": {},
+            "pages_remove_blank": {"dry_run": True}, "pdf_split": {"output_dir": W("imgs")}}
+    hostile = []
+    for tool, keys in num_args.items():
+        for k in keys:
+            for v in [1e21, -1e21, -5, "NaN", "Infinity", 1e14]:
+                if (k, v) in (("angle", -5), ("every", 1e14)):
+                    continue   # valid values
+                args = dict(base[tool], path=lay, output=W("hostile.pdf")) if tool != "pdf_split" else dict(base[tool], path=lay)
+                if k in ("width", "height"):
+                    args.update(width=v, height=v)
+                else:
+                    args[k] = v
+                r, err, _ = c.call(tool, **args)
+                if not err:
+                    hostile.append((tool, k, v))
+                for f in (W("hostile.pdf"),):
+                    if os.path.exists(f):
+                        os.remove(f)
+    check(not hostile and c.request("ping")["result"] == {}, "page tools reject 1e21, NaN, negative and huge numbers (server alive)", hostile)
+    r, err, _ = c.call("pdf_split", path=lay, max_mb=1e14, output_dir=W("imgs"))
+    check(err and "between 0.01 and 100000" in r["_error"], "pdf_split max_mb bounded before the byte conversion", r)
+    # long range lists: names cut to a valid length, part number kept, all files written
+    many = W("many.pdf")
+    layout_pdf(many, [(200, 200, txt(b"P%d" % i)) for i in range(200)])
+    odd = ",".join(str(i) for i in range(1, 201, 2))
+    longparts = W("longparts")
+    os.makedirs(longparts)
+    r, err, _ = c.call("pdf_split", path=many, ranges=[odd, "2-200"], output_dir=longparts)
+    names = [os.path.basename(o["output"]) for o in r.get("outputs", [])] if not err else []
+    check(not err and len(odd) > 300 and len(names) == 2 and all(len(n.encode()) <= 255 for n in names) and "part 1" in names[0]
+          and names[1] == "many (pages 2-200).pdf" and sorted(os.listdir(longparts)) == sorted(names), "pdf_split cuts long range names", (r, names))
+    # hand-made images: absurd 2^32 x 2^32 size (skipped), inline image (counted), soft mask (alpha dropped)
+    odd_img = W("oddimg.pdf")
+    write_pdf(odd_img, [
+        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> >>",
+        pdf_stream(b"q 20 0 0 20 100 100 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\xff\xff\x00 EI Q q 30 0 0 30 200 200 cm /Im1 Do Q q 10 0 0 10 300 300 cm /Im2 Do Q"),
+        pdf_stream(bytes([200, 30, 30] * 4), b"/Type /XObject /Subtype /Image /Width 4294967296 /Height 4294967296 /ColorSpace /DeviceRGB /BitsPerComponent 8 "),
+        pdf_stream(bytes([10, 20, 30] * 4), b"/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 7 0 R "),
+        pdf_stream(bytes([0, 255, 128, 64]), b"/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 "),
+    ])
+    r, err, _ = c.call("pdf_extract_images", path=odd_img, output_dir=W("oddimgs"))
+    check(not err and r["count"] == 1 and r["skipped"] == 1 and r["inline_images"] == 1 and r["alpha_dropped"] == 1
+          and r["files"][0].get("alpha_dropped") is True, "pdf_extract_images: absurd size skipped, inline counted, alpha reported", r)
 
     # --- annotations, images, signatures ---
     kinds = [dict(kind="highlight", match="Invoice"), dict(kind="underline", rect=[72, 600, 100, 12]), dict(kind="strikeout", match="customer"),

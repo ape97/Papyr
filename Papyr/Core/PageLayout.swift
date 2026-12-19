@@ -2,8 +2,9 @@ import AppKit
 import PDFKit
 
 /// Print layouts: N-up sheets, booklets and halving double pages (see PageTools).
-/// N-up and booklet sheets flatten the annotations (they are drawn into the sheet); outline entries move to the
-/// sheet that shows their page. Pages with pending redaction marks are refused.
+/// N-up and booklet sheets flatten the annotations (they are drawn into the sheet) and drop the links on the pages;
+/// outline entries and links elsewhere move to the sheet that shows their page (undo: to the sheet's first page).
+/// Pages with pending redaction marks are refused.
 extension PageTools {
     struct NUpOptions {
         enum Order: String, CaseIterable {

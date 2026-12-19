@@ -21,6 +21,7 @@ enum SelfTestTools {
         split(check)
         images(check)
         safety(check)
+        geometry(check)
         print("info page tools took \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
     }
 

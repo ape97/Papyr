@@ -150,7 +150,7 @@ enum LayoutTools {
             guard let s = CGImageSourceCreateWithURL(u as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(s, 0, nil) else {
                 throw ToolError("'image' is not a readable image: \(u.lastPathComponent)")
             }
-            guard img.width * img.height <= 40_000_000 else { throw ToolError("'image' is too large (over 40 megapixels).") }
+            guard img.width <= 1 << 20, img.height <= 1 << 20, img.width * img.height <= 40_000_000 else { throw ToolError("'image' is too large (over 40 megapixels).") }
             o.content = .image(img)
         } else {
             guard let t = try a.string("text"), !t.trimmingCharacters(in: .whitespaces).isEmpty else { throw ToolError("Pass 'text' or 'image'.") }
@@ -177,7 +177,7 @@ enum LayoutTools {
 
     static let nup = MCPTool(
         name: "pages_nup", title: "Pages per sheet (N-up)",
-        description: "Puts 2, 4, 6, 9 or 16 pages on each sheet, scaled to fit. Returns which page sits in which slot (null = empty). Annotations are flattened.",
+        description: "Puts 2, 4, 6, 9 or 16 pages on each sheet, scaled to fit. Returns which page sits in which slot (null = empty). Annotations are flattened; links on the pages are dropped (links elsewhere that pointed at a page go to its sheet). Refuses pages with pending redaction marks.",
         properties: S.writing.merging([
             "per_sheet": S.int("2, 4, 6, 9 or 16 (default 4).", min: 2, max: 16), "sheet": sheet,
             "landscape": S.bool("Sheet orientation; default: whichever shows the pages larger."),
@@ -208,7 +208,7 @@ enum LayoutTools {
 
     static let booklet = MCPTool(
         name: "pages_booklet", title: "Booklet",
-        description: "Arranges pages for a booklet: two pages side by side per sheet side, padded with blanks to a multiple of 4. Print double-sided (flip on the short edge), fold in the middle. Returns the page pairs (null = blank).",
+        description: "Arranges pages for a booklet: two pages side by side per sheet side, padded with blanks to a multiple of 4. Print double-sided (flip on the short edge), fold in the middle. Returns the page pairs (null = blank). Annotations are flattened, links on the pages dropped; refuses pages with pending redaction marks.",
         properties: S.writing.merging([
             "sheet": sheet, "right_to_left": S.bool("Binding on the right (right-to-left reading)."),
             "margin": S.number("Sheet margin in points (default 0).", min: 0, max: 360),
@@ -276,7 +276,7 @@ enum LayoutTools {
 
     static let split = MCPTool(
         name: "pdf_split", title: "Split (every N, ranges, odd/even, size, bookmarks)",
-        description: "Splits a PDF into several files in output_dir (default: beside the input). Exactly one of: every, ranges, odd_even, max_mb, bookmarks. Names: '<name> (part K).pdf', '(pages 1-3)', '(odd pages)', '(01 Chapter)'. Never overwrites: refuses if any target exists.",
+        description: "Splits a PDF into several files in output_dir (default: beside the input). Exactly one of: every, ranges, odd_even, max_mb, bookmarks. Names: '<name> (part K).pdf', '(pages 1-3)' (long range lists cut, with the part number), '(odd pages)', '(01 Chapter)'. Never overwrites: refuses if any target exists; writes all parts or none. Refuses a document with pending redaction marks (open it in Papyr and save, which burns them in). Prefer this over pages_split for odd/even, size, bookmark splits and descriptive names; pages_split (every/ranges, numbered names, overwrite) stays for scripts that rely on it.",
         properties: S.source.merging([
             "every": S.int("Pages per file.", min: 1),
             "ranges": S.array("One page range per file, e.g. [\"1-3\", \"4-\"].", items: ["type": "string"], min: 1),
@@ -296,34 +296,45 @@ enum LayoutTools {
         }
         if try a.bool("odd_even") { modes.append(.oddEven) }
         if let mb = try a.number("max_mb") {
-            guard mb >= 0.01 else { throw ToolError("'max_mb' must be at least 0.01.") }
+            guard mb >= 0.01, mb <= 100_000 else { throw ToolError("'max_mb' must be between 0.01 and 100000 (got \(mb)).") }
             modes.append(.maxBytes(Int(mb * 1_048_576)))
         }
         if try a.bool("bookmarks") { modes.append(.bookmarks) }
         guard modes.count == 1 else { throw ToolError("Pass exactly one of every, ranges, odd_even, max_mb, bookmarks.") }
         let folder = try a.string("output_dir").map { try Files.url($0, name: "output_dir") } ?? src.url.deletingLastPathComponent()
         let parts = try PageTools.split(src.doc, modes[0], baseName: src.url.deletingPathExtension().lastPathComponent)
+        for p in parts {   // all names checked before any file is written
+            let file = p.name + ".pdf"
+            guard !p.name.isEmpty, !file.hasPrefix("."), !file.contains("/"), file.utf8.count <= 255 else {
+                throw ToolError("Part name is not a valid file name: '\(file.prefix(80))'; nothing was written.")
+            }
+        }
         let targets = parts.map { folder.appendingPathComponent($0.name + ".pdf") }
         guard Set(targets.map { $0.path.lowercased() }).count == targets.count else { throw ToolError("Two parts would get the same file name.") }
-        for t in targets { try Files.checkWritable(t, overwrite: false) }   // all checked before any is written
+        for t in targets { try Files.checkWritable(t, overwrite: false) }
         var outputs: [JSON] = []
-        for (p, t) in zip(parts, targets) {
-            outputs.append(try Files.write(p.document, to: t, protection: src.protection))
+        do {
+            for (p, t) in zip(parts, targets) { outputs.append(try Files.write(p.document, to: t, protection: src.protection)) }
+        } catch {
+            // all or nothing: the targets did not exist before (checked above)
+            for t in targets.prefix(outputs.count) { try? FileManager.default.removeItem(at: t) }
+            throw error
         }
         return ToolResult(data: ["outputs": outputs, "files": outputs.count])
     }
 
     static let extractImages = MCPTool(
         name: "pdf_extract_images", title: "Extract embedded images",
-        description: "Saves the raster images embedded in pages as files 'page-P-K.jpg' (JPEG passed through unchanged) or '.png' in output_dir (default: '<name> images' beside the input, created if missing). Not covered: inline images, CCITT/JBIG2 scans, transparency masks (reported as skipped).",
+        description: "Saves the image XObjects of pages as files 'page-P-K.jpg' (JPEG stream passed through; EXIF/GPS/XMP/IPTC blocks removed losslessly unless strip_metadata is false) or '.png' in output_dir (default: '<name> images' beside the input, created if missing). Images with transparency come out without it (alpha_dropped per file). Not extracted: inline images (counted in inline_images), CCITT/JBIG2 scans, unsupported colour spaces, oversized or broken images (counted in skipped).",
         properties: S.source.merging([
             "pages": S.pages,
             "output_dir": S.string("Folder for the images (absolute path); created if missing."),
+            "strip_metadata": S.bool("Remove EXIF (camera, GPS), XMP, IPTC and comments from passed-through JPEGs (default true)."),
             "overwrite": S.overwrite,
         ]), required: ["path"], readOnly: false
     ) { a in
         let src = try Files.open(a)
-        let r0 = try PageTools.extractImages(src.doc, pages: try pages(a, count: src.doc.pageCount))
+        let r0 = try PageTools.extractImages(src.doc, pages: try pages(a, count: src.doc.pageCount), stripMetadata: try a.bool("strip_metadata", default: true))
         let base = src.url.deletingPathExtension().lastPathComponent
         let folder = try a.string("output_dir").map { try Files.url($0, name: "output_dir") }
             ?? src.url.deletingLastPathComponent().appendingPathComponent("\(base) images", isDirectory: true)
@@ -341,9 +352,12 @@ enum LayoutTools {
         var files: [JSON] = []
         for (img, t) in zip(r0.images, targets) {
             do { try img.data.write(to: t, options: .atomic) } catch { throw ToolError("Could not write \(t.path): \(error.localizedDescription)") }
-            files.append(["page": img.page + 1, "file": t.path, "bytes": img.data.count, "pixels": [img.pixelWidth, img.pixelHeight],
-                          "format": img.isJPEG ? "jpeg" : "png"])
+            var f: JSON = ["page": img.page + 1, "file": t.path, "bytes": img.data.count, "pixels": [img.pixelWidth, img.pixelHeight],
+                           "format": img.isJPEG ? "jpeg" : "png"]
+            if img.alphaDropped { f["alpha_dropped"] = true }
+            files.append(f)
         }
-        return ToolResult(data: ["output_dir": folder.path, "files": files, "count": files.count, "skipped": r0.skipped])
+        return ToolResult(data: ["output_dir": folder.path, "files": files, "count": files.count, "skipped": r0.skipped, "inline_images": r0.inline,
+                                 "alpha_dropped": r0.images.filter(\.alphaDropped).count])
     }
 }

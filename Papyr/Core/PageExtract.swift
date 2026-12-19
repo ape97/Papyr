@@ -11,10 +11,12 @@ extension PageTools {
     /// dust are ignored while a thin line still counts.
     static func inkCoverage(_ page: PDFPage, dpi: CGFloat = 40, minBlob: Int = 6) -> Double {
         let size = PageGeometry.displaySize(page)
+        guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1 else { return 1 }   // broken box: not blank
         var scale = dpi / 72
         let maxPixels: CGFloat = 2_000_000
         if size.width * size.height * scale * scale > maxPixels { scale = sqrt(maxPixels / (size.width * size.height)) }
-        let w = max(Int(size.width * scale), 1), h = max(Int(size.height * scale), 1)
+        scale = min(scale, 4096 / max(size.width, size.height))   // each side bounded too (1e30 x 1 boxes)
+        let w = PageGeometry.pixels(size.width * scale), h = PageGeometry.pixels(size.height * scale)
         var px = [UInt8](repeating: 255, count: w * h)
         let ok: Bool = px.withUnsafeMutableBytes { buf in
             guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
@@ -109,11 +111,14 @@ extension PageTools {
         return parts.joined(separator: ",")
     }
 
-    /// A file-name-safe version of a label (no slashes, colons or control characters, at most 60 characters).
-    static func safeName(_ s: String) -> String {
+    /// A file-name-safe version of a label (no slashes, colons or control characters, at most `limit` characters and
+    /// `maxBytes` UTF-8 bytes: base name + label of a split part stay below the 255-byte file name limit).
+    static func safeName(_ s: String, limit: Int = 60, maxBytes: Int = 100) -> String {
         let bad = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters).union(.newlines)
         let cleaned = s.components(separatedBy: bad).joined(separator: "-").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let t = String(cleaned.prefix(60)).trimmingCharacters(in: CharacterSet(charactersIn: " .-"))
+        var t = String(cleaned.prefix(limit))
+        while t.utf8.count > maxBytes { t.removeLast() }
+        t = t.trimmingCharacters(in: CharacterSet(charactersIn: " .-,"))
         return t.isEmpty ? "untitled" : t
     }
 
@@ -130,7 +135,7 @@ extension PageTools {
     static func splitParts(_ doc: PDFDocument, _ mode: SplitMode, baseName: String) throws -> [SplitPart] {
         try checkReadable(doc)
         let n = doc.pageCount
-        let base = safeName(baseName)
+        let base = safeName(baseName, maxBytes: 120)
         func numbered(_ groups: [[Int]]) -> [SplitPart] {
             groups.enumerated().map { SplitPart(name: "\(base) (part \($0 + 1))", pages: $1) }
         }
@@ -140,10 +145,13 @@ extension PageTools {
             return numbered(stride(from: 0, to: n, by: k).map { Array($0..<min($0 + k, n)) })
         case .ranges(let list):
             guard !list.isEmpty else { throw Failure.nothingToDo }
-            return try list.map { g in
+            return try list.enumerated().map { k, g in
                 guard !g.isEmpty else { throw Failure.invalid(String(localized: "A range selects no pages.")) }
                 _ = try indices(g, in: doc)
-                return SplitPart(name: "\(base) (pages \(rangeLabel(g)))", pages: g)
+                // long lists are cut; the part number keeps cut names apart
+                let label = rangeLabel(g)
+                let shown = label.count <= 40 ? label : "\(safeName(label, limit: 40))…, part \(k + 1)"
+                return SplitPart(name: "\(base) (pages \(shown))", pages: g)
             }
         case .oddEven:
             let odd = stride(from: 0, to: n, by: 2).map { $0 }, even = stride(from: 1, to: n, by: 2).map { $0 }
@@ -208,33 +216,107 @@ extension PageTools {
         let isJPEG: Bool
         let pixelWidth: Int
         let pixelHeight: Int
+        /// The image has a soft mask or colour-key/stencil mask; the file holds the colours without that transparency.
+        var alphaDropped = false
         var fileName: String { "page-\(page + 1)-\(number).\(isJPEG ? "jpg" : "png")" }
     }
 
-    /// Raster images embedded in the pages' resources (also inside form XObjects), each written once. JPEG streams
-    /// are passed through; JPEG 2000 and decoded Flate/LZW/RunLength/raw samples (Gray, RGB, CMYK, ICC, Indexed;
-    /// 1–8 bits) become PNG. Not covered (counted in `skipped`): inline images, CCITT/JBIG2 streams, soft masks
-    /// (the alpha channel), images over `maxPixels`. Pages with pending redaction marks are refused.
-    static func extractImages(_ doc: PDFDocument, pages: [Int]? = nil, maxPixels: Int = 64_000_000) throws -> (images: [ExtractedImage], skipped: Int) {
+    /// Raster images of image XObjects in the pages' resources (also inside form XObjects), each written once. JPEG
+    /// streams are passed through (with `stripMetadata`, EXIF/XMP/IPTC/comment segments are removed losslessly; an
+    /// unparsable JPEG becomes PNG); JPEG 2000 and decoded Flate/LZW/RunLength/raw samples (Gray, RGB, CMYK, ICC,
+    /// Indexed; 1–8 bits) become PNG. Images with a soft or colour-key mask are written without that transparency
+    /// (`alphaDropped`). Not extracted: inline images (counted in `inline`, page and form content streams), CCITT/JBIG2
+    /// streams, unsupported colour spaces, images over `maxPixels` or with absurd sizes (counted in `skipped`).
+    /// Pages with pending redaction marks are refused.
+    static func extractImages(_ doc: PDFDocument, pages: [Int]? = nil, maxPixels: Int = 64_000_000,
+                              stripMetadata: Bool = true) throws -> (images: [ExtractedImage], skipped: Int, inline: Int) {
         try checkReadable(doc)
         let list = try indices(pages, in: doc)
         try refusePendingRedactions(doc, pages: list)
         var out: [ExtractedImage] = []
-        var skipped = 0
+        var skipped = 0, inline = 0
         var seen = Set<UInt>()
         for i in list {
             autoreleasepool {
                 guard let ref = doc.page(at: i)?.pageRef else { return }
+                let found = xObjects(ref)
+                inline += inlineImages(page: ref, forms: found.forms.filter { seen.insert(unsafeBitCast($0.stream, to: UInt.self)).inserted })
                 var k = 0
-                for s in imageStreams(ref) where seen.insert(unsafeBitCast(s, to: UInt.self)).inserted {
-                    if let img = decodeImage(s, maxPixels: maxPixels) {
+                for s in found.images where seen.insert(unsafeBitCast(s, to: UInt.self)).inserted {
+                    if var img = decodeImage(s, maxPixels: maxPixels) {
+                        if img.jpeg && stripMetadata {
+                            if let clean = strippedJPEG(img.data) { img.data = clean } else if let p = reencodedPNG(img.data) { img.data = p; img.jpeg = false } else { skipped += 1; continue }
+                        }
                         k += 1
-                        out.append(ExtractedImage(page: i, number: k, data: img.data, isJPEG: img.jpeg, pixelWidth: img.w, pixelHeight: img.h))
+                        out.append(ExtractedImage(page: i, number: k, data: img.data, isJPEG: img.jpeg, pixelWidth: img.w, pixelHeight: img.h,
+                                                  alphaDropped: hasMask(s)))
                     } else { skipped += 1 }
                 }
             }
         }
-        return (out, skipped)
+        return (out, skipped, inline)
+    }
+
+    /// /SMask stream or /Mask (stencil stream or colour-key array).
+    private static func hasMask(_ s: CGPDFStreamRef) -> Bool {
+        guard let d = CGPDFStreamGetDictionary(s) else { return false }
+        var obj: CGPDFObjectRef?
+        return CGPDFDictionaryGetObject(d, "SMask", &obj) || CGPDFDictionaryGetObject(d, "Mask", &obj)
+    }
+
+    /// Inline images (BI … ID … EI) in the page content and the given form XObjects.
+    static func inlineImages(page: CGPDFPage, forms: [(stream: CGPDFStreamRef, resources: CGPDFDictionaryRef)]) -> Int {
+        guard let table = CGPDFOperatorTableCreate() else { return 0 }
+        defer { CGPDFOperatorTableRelease(table) }
+        CGPDFOperatorTableSetCallback(table, "EI") { _, info in info?.assumingMemoryBound(to: Int.self).pointee += 1 }
+        var count = 0
+        func scan(_ cs: CGPDFContentStreamRef) {
+            withUnsafeMutablePointer(to: &count) { ptr in
+                let sc = CGPDFScannerCreate(cs, table, ptr)
+                CGPDFScannerScan(sc)
+                CGPDFScannerRelease(sc)
+            }
+        }
+        let pageStream = CGPDFContentStreamCreateWithPage(page)
+        scan(pageStream)
+        for f in forms {
+            let cs = CGPDFContentStreamCreateWithStream(f.stream, f.resources, pageStream)
+            scan(cs)
+            CGPDFContentStreamRelease(cs)
+        }
+        CGPDFContentStreamRelease(pageStream)
+        return count
+    }
+
+    /// JPEG bytes without APP1 (EXIF, XMP), APP13 (IPTC), comments and other APPn segments except APP0 (JFIF), APP2 (ICC
+    /// profile) and APP14 (Adobe colour transform); entropy-coded data untouched. nil when the markers do not parse.
+    static func strippedJPEG(_ data: Data) -> Data? {
+        let b = [UInt8](data)
+        guard b.count > 4, b[0] == 0xFF, b[1] == 0xD8 else { return nil }
+        var out = Data([0xFF, 0xD8])
+        var i = 2
+        while i + 4 <= b.count {
+            guard b[i] == 0xFF else { return nil }
+            let m = b[i + 1]
+            if m == 0xFF { i += 1; continue }   // fill byte
+            if m == 0xD8 || m == 0x01 || (0xD0...0xD7).contains(m) { out.append(contentsOf: b[i..<(i + 2)]); i += 2; continue }
+            let len = Int(b[i + 2]) << 8 | Int(b[i + 3])
+            guard len >= 2, i + 2 + len <= b.count else { return nil }
+            if m == 0xDA {   // start of scan: the rest is image data
+                out.append(contentsOf: b[i...])
+                return out
+            }
+            let drop = m == 0xFE || ((0xE1...0xEF).contains(m) && m != 0xE2 && m != 0xEE)
+            if !drop { out.append(contentsOf: b[i..<(i + 2 + len)]) }
+            i += 2 + len
+        }
+        return nil
+    }
+
+    /// Decoded image as PNG (drops every metadata block).
+    private static func reencodedPNG(_ data: Data) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        return png(img)
     }
 
     private static func name(_ d: CGPDFDictionaryRef, _ key: String) -> String? {
@@ -243,8 +325,12 @@ extension PageTools {
     }
 
     /// Image XObject streams of a page (resources inherited from parent nodes, form XObjects followed 8 deep).
-    static func imageStreams(_ page: CGPDFPage) -> [CGPDFStreamRef] {
+    static func imageStreams(_ page: CGPDFPage) -> [CGPDFStreamRef] { xObjects(page).images }
+
+    /// Image and form XObjects of a page (forms with their own resources, for scanning their content).
+    static func xObjects(_ page: CGPDFPage) -> (images: [CGPDFStreamRef], forms: [(stream: CGPDFStreamRef, resources: CGPDFDictionaryRef)]) {
         var out: [CGPDFStreamRef] = []
+        var forms: [(stream: CGPDFStreamRef, resources: CGPDFDictionaryRef)] = []
         var visited = Set<UInt>()
         func walk(_ res: CGPDFDictionaryRef, depth: Int) {
             var xo: CGPDFDictionaryRef?
@@ -261,7 +347,10 @@ extension PageTools {
                 case "Image": out.append(s)
                 case "Form":
                     var r: CGPDFDictionaryRef?
-                    if CGPDFDictionaryGetDictionary(d, "Resources", &r), let r { walk(r, depth: depth + 1) }
+                    if CGPDFDictionaryGetDictionary(d, "Resources", &r), let r {
+                        forms.append((s, r))
+                        walk(r, depth: depth + 1)
+                    } else { forms.append((s, res)) }   // no own resources: the parent's apply
                 default: break
                 }
             }
@@ -274,7 +363,7 @@ extension PageTools {
             var parent: CGPDFDictionaryRef?
             node = CGPDFDictionaryGetDictionary(n, "Parent", &parent) ? parent : nil
         }
-        return out
+        return (out, forms)
     }
 
     private static func colorSpace(_ d: CGPDFDictionaryRef) -> (space: CGColorSpace, components: Int, indexed: Bool)? {
@@ -336,7 +425,10 @@ extension PageTools {
     private static func decodeImage(_ s: CGPDFStreamRef, maxPixels: Int) -> (data: Data, jpeg: Bool, w: Int, h: Int)? {
         guard let d = CGPDFStreamGetDictionary(s) else { return nil }
         var w: CGPDFInteger = 0, h: CGPDFInteger = 0
-        guard CGPDFDictionaryGetInteger(d, "Width", &w), CGPDFDictionaryGetInteger(d, "Height", &h), w > 0, h > 0, w * h <= maxPixels else { return nil }
+        // sizes come from the file: bound each side before multiplying (2^32 x 2^32 would overflow)
+        guard CGPDFDictionaryGetInteger(d, "Width", &w), CGPDFDictionaryGetInteger(d, "Height", &h), w > 0, h > 0, w <= 1 << 20, h <= 1 << 20 else { return nil }
+        let (area, over) = w.multipliedReportingOverflow(by: h)
+        guard !over, area <= maxPixels else { return nil }
         var fmt = CGPDFDataFormat.raw
         guard let cf = CGPDFStreamCopyData(s, &fmt) else { return nil }
         switch fmt {

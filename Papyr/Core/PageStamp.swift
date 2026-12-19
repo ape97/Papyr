@@ -181,7 +181,7 @@ extension PageTools {
             // Grid in the rotated frame, big enough to cover the page diagonal; capped for tiny units.
             let r = hypot(size.width, size.height) / 2
             let dx = max(unit.w + max(unit.h, 24) * 1.5, 24), dy = max(unit.h * 3, 24)
-            let nx = min(Int(r / dx) + 1, 60), ny = min(Int(r / dy) + 1, 60)
+            let nx = PageGeometry.pixels(r / dx + 1, hi: 60), ny = PageGeometry.pixels(r / dy + 1, hi: 60)
             for j in -ny...ny {
                 for i in -nx...nx {
                     ctx.saveGState()

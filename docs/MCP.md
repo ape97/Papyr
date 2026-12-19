@@ -77,7 +77,7 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 | `pages_crop` | pages, rect or margins | `{"path": "/x.pdf", "margins": {"top": 36, "bottom": 36}}` |
 | `pages_insert` | source, source_password, source_pages, after | `{"path": "/x.pdf", "source": "/scan.jpg", "after": 0}` |
 | `pages_merge` | inputs (paths or `{path, password, pages}`), output, overwrite | `{"inputs": ["/a.pdf", {"path": "/b.pdf", "pages": "1"}, "/c.docx"]}` |
-| `pages_split` | every or ranges, output_dir, overwrite | `{"path": "/x.pdf", "ranges": ["1-3", "4-"]}` → `x (part 1).pdf`, … |
+| `pages_split` | every or ranges, output_dir, overwrite | `{"path": "/x.pdf", "ranges": ["1-3", "4-"]}` → `x (part 1).pdf`, … (older tool; `pdf_split` adds more modes and all-or-nothing writing) |
 | `convert_to_pdf` | path, output, overwrite | `{"path": "/notes.md"}` → `notes.pdf` (images, SVG, Word, ODT, RTF, HTML, Markdown, text, CSV/TSV, EPUB, PostScript, Pages/Numbers/Keynote preview) |
 | `export_images` | pages, format (png/jpeg), dpi, output_dir | `{"path": "/x.pdf", "pages": "1", "format": "jpeg", "dpi": 200}` |
 | `reduce_size` | – | `{"path": "/big.pdf"}` → `output: null` if it would not get smaller |
@@ -95,8 +95,8 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 | `pages_booklet` | sheet, right_to_left, margin, gutter, border, pages | `{"path": "/x.pdf"}` → print double-sided (short edge), fold |
 | `pages_halve` | cut (vertical/horizontal), reverse, pages | `{"path": "/scan.pdf", "cut": "vertical"}` (book spreads → single pages) |
 | `pages_remove_blank` | threshold (% ink, default 0.05), keep_annotated, dry_run, pages | `{"path": "/scan.pdf", "dry_run": true}` → `blank_pages` |
-| `pdf_split` | one of every, ranges, odd_even, max_mb, bookmarks; output_dir | `{"path": "/x.pdf", "bookmarks": true}` → `x (01 Intro).pdf`, … (never overwrites) |
-| `pdf_extract_images` | pages, output_dir, overwrite | `{"path": "/x.pdf"}` → `x images/page-1-1.jpg` (JPEG unchanged, others PNG) |
+| `pdf_split` | one of every, ranges, odd_even, max_mb (0.01–100000), bookmarks; output_dir | `{"path": "/x.pdf", "bookmarks": true}` → `x (01 Intro).pdf`, … (never overwrites; all parts or none) |
+| `pdf_extract_images` | pages, output_dir, strip_metadata, overwrite | `{"path": "/x.pdf"}` → `x images/page-1-1.jpg` (JPEG stream kept, metadata blocks removed; others PNG) |
 
 ### Editing
 
@@ -152,13 +152,24 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 - Renders are capped at 300 dpi and about 16 megapixels.
 - `library_search` only finds PDFs Spotlight has indexed.
 - Resize, header/footer and watermark redraw each page as vectors into a new page (text stays text) and burn the
-  added text into the content; annotations, links, form fields and the outline move along (link target points
-  keep their old coordinates; ink and lines scale, other annotation contents keep their size). Content cropped away
-  by fill mode or by halving stays in the file, hidden.
-- N-up and booklet sheets flatten annotations and drop links; outline entries point at the sheet. Pages with
-  pending redaction marks are refused by N-up, booklet, halve and image extraction.
-- `pdf_extract_images` skips inline images, CCITT/JBIG2 scans and transparency masks (reported as `skipped`).
-- `pdf_split` by size is approximate (each page is measured alone, so parts come out smaller than the limit).
+  added text into the content; annotations, links, form fields and the outline move along. All annotation
+  geometry follows the content, /Rotate included: boxes of every type, ink strokes, line end points and the quad
+  points of highlight, underline, strikeout and squiggly marks; free-text sizes scale. On a page with /Rotate the
+  text of free-text notes, form field contents and annotations drawn only from their own appearance (stamps,
+  signatures) stay upright in their mapped box instead of turning with the page. Link target points keep their old
+  coordinates. Content cropped away by fill mode or by halving stays in the file, hidden.
+- N-up and booklet sheets flatten annotations and drop the links on the pages; outline entries and links elsewhere
+  point at the sheet (in the app, undo sends them to the first page of that sheet). Pages with pending redaction
+  marks are refused by N-up, booklet, halve, image extraction and `pdf_split`: open the file in Papyr and save it
+  (saving burns the redactions in), then run the tool on the saved file.
+- `pdf_extract_images` writes image XObjects (also inside forms). Passed-through JPEGs keep their image data byte
+  for byte; their EXIF (camera, GPS), XMP, IPTC and comment blocks are removed unless `strip_metadata` is false
+  (a JPEG whose markers do not parse is then written as PNG). Images with a soft mask or colour-key mask are written
+  without their transparency and flagged `alpha_dropped`. Inline images are not extracted, only counted
+  (`inline_images`); CCITT/JBIG2 scans, unsupported colour spaces, images over 64 megapixels and broken size
+  entries are counted in `skipped`.
+- `pdf_split` by size is approximate (each page is measured alone, so parts come out smaller than the limit). Part
+  names from long range lists are cut (with the part number added) so every file name stays valid.
 
 ## Testing
 

@@ -26,6 +26,12 @@ enum PageGeometry {
         return CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(p.x - q.x), height: abs(p.y - q.y))
     }
 
+    /// A size or count from file or caller data as Int, clamped to `lo...hi` (NaN -> `lo`); never traps like Int(_:).
+    static func pixels(_ v: CGFloat, lo: Int = 1, hi: Int = 1 << 20) -> Int {
+        guard v.isFinite else { return v == .infinity ? hi : lo }
+        return Int(min(max(v, CGFloat(lo)), CGFloat(hi)))
+    }
+
     /// Re-encodes as JPEG so the PDF context embeds compressed data instead of raw pixels.
     static func jpegBacked(_ image: CGImage, quality: CGFloat = 0.85) -> CGImage {
         let data = NSMutableData()

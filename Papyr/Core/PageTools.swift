@@ -203,30 +203,49 @@ enum PageTools {
         }
     }
 
-    /// Copies the annotations of `old` onto `new` with bounds mapped by `place` (scale + offset). Ink paths and line
-    /// end points are scaled along; text sizes of free-text notes too.
+    /// Copies the annotations of `old` onto `new`. All geometry goes through the same map as the content (page space
+    /// of `old` -> display space (/Rotate, crop box origin) -> `place`): bounds of every type (links and form fields
+    /// included), ink paths, line end points and the quad points of highlight/underline/strikeout/squiggly marks.
+    /// Free-text font sizes follow the scale. Not turned with a /Rotate: the text of free-text notes, form field
+    /// contents and annotations drawn only from their own appearance stream (stamps, signatures); their box is mapped,
+    /// their drawing stays upright.
     static func reattach(from old: PDFPage, to new: PDFPage, place: CGAffineTransform, keep: ((CGRect) -> Bool)? = nil) {
-        let sx = abs(place.a) > 0 ? abs(place.a) : 1, sy = abs(place.d) > 0 ? abs(place.d) : 1
+        let full = displayTransform(old).concatenating(place)
+        let k = min(hypot(place.a, place.b), hypot(place.c, place.d))
         for a in old.annotations {
-            let d = PageGeometry.toDisplay(a.bounds, on: old)
-            if let keep, !keep(d) { continue }
+            if let keep, !keep(PageGeometry.toDisplay(a.bounds, on: old)) { continue }
             guard let c = a.copy() as? PDFAnnotation else { continue }
-            c.bounds = d.applying(place)
-            if sx != 1 || sy != 1 {
+            let nb = a.bounds.applying(full)
+            // ink, line and quad points are relative to the bounds origin: old local -> page -> new page -> new local
+            let local = CGAffineTransform(translationX: a.bounds.minX, y: a.bounds.minY).concatenating(full)
+                .concatenating(CGAffineTransform(translationX: -nb.minX, y: -nb.minY))
+            c.bounds = nb
+            let moved = abs(local.a - 1) > 1e-9 || abs(local.d - 1) > 1e-9 || abs(local.b) > 1e-9 || abs(local.c) > 1e-9
+                || abs(local.tx) > 1e-6 || abs(local.ty) > 1e-6
+            if moved {
                 if let paths = c.paths, !paths.isEmpty {
+                    let m = AffineTransform(m11: local.a, m12: local.b, m21: local.c, m22: local.d, tX: local.tx, tY: local.ty)
                     for p in paths {
                         c.remove(p)
                         guard let q = p.copy() as? NSBezierPath else { continue }
-                        q.transform(using: AffineTransform(scaleByX: sx, byY: sy))
+                        q.transform(using: m)
                         c.add(q)
                     }
                 }
                 if c.type == "Line" {
-                    c.startPoint = CGPoint(x: c.startPoint.x * sx, y: c.startPoint.y * sy)
-                    c.endPoint = CGPoint(x: c.endPoint.x * sx, y: c.endPoint.y * sy)
+                    c.startPoint = c.startPoint.applying(local)
+                    c.endPoint = c.endPoint.applying(local)
                 }
-                if c.type == "FreeText", let f = c.font { c.font = NSFont(descriptor: f.fontDescriptor, size: f.pointSize * min(sx, sy)) }
+                if let quads = c.quadrilateralPoints, !quads.isEmpty {
+                    c.quadrilateralPoints = quads.map { NSValue(point: $0.pointValue.applying(local)) }
+                }
+                // a loaded annotation keeps drawing its saved appearance (old geometry stretched into the new box);
+                // PDFKit redraws these types from the mapped geometry once it is gone
+                if ["Ink", "Line", "Highlight", "Underline", "StrikeOut", "Squiggly"].contains(c.type ?? "") {
+                    c.removeValue(forAnnotationKey: .appearanceDictionary)
+                }
             }
+            if abs(k - 1) > 1e-9, c.type == "FreeText", let f = c.font { c.font = NSFont(descriptor: f.fontDescriptor, size: f.pointSize * k) }
             new.addAnnotation(c)
         }
     }
@@ -278,7 +297,8 @@ enum PageTools {
     /// "A4", "A4 landscape", "Letter" or "210 × 420 mm".
     static func describe(_ size: CGSize) -> String {
         if let m = Paper.match(size) { return m.landscape ? "\(m.paper.name) landscape" : m.paper.name }
-        return "\(Int((size.width / mm).rounded())) × \(Int((size.height / mm).rounded())) mm"
+        let w = PageGeometry.pixels((size.width / mm).rounded(), lo: 0, hi: 1 << 30), h = PageGeometry.pixels((size.height / mm).rounded(), lo: 0, hi: 1 << 30)
+        return "\(w) × \(h) mm"
     }
 
     struct SizeGroup {

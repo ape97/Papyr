@@ -51,11 +51,12 @@ enum PageLinks {
             }
         }
 
-        /// Re-points the entries of every `from` page to its `to` page. Returns the number of entries moved.
+        /// Re-points the entries of every `from` page to its `to` page. Returns the number of entries moved. A page
+        /// listed more than once goes to its first `to` (undo of an N-up sheet: links to the sheet go to its first page).
         @discardableResult
         func retarget(_ swaps: [(from: PDFPage, to: PDFPage)]) -> Int {
             var map = [ObjectIdentifier: PDFPage]()
-            for s in swaps where s.from !== s.to { map[ObjectIdentifier(s.from)] = s.to }
+            for s in swaps where s.from !== s.to && map[ObjectIdentifier(s.from)] == nil { map[ObjectIdentifier(s.from)] = s.to }
             let mapper: (PDFPage) -> PDFPage? = { map[ObjectIdentifier($0)] }
             var moved = 0
             for (key, to) in map {

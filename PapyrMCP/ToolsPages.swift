@@ -169,7 +169,7 @@ enum PageFileTools {
 
     static let split = MCPTool(
         name: "pages_split", title: "Split into several files",
-        description: "Splits a PDF into several files: every N pages ('every') or explicit 'ranges' (one file each). Files are named '<name> (part K).pdf' in output_dir (default: beside the input). Refuses if any target exists unless overwrite.",
+        description: "Splits a PDF into several files: every N pages ('every') or explicit 'ranges' (one file each). Files are named '<name> (part K).pdf' in output_dir (default: beside the input). Refuses if any target exists unless overwrite. pdf_split adds odd/even, size and bookmark modes, descriptive names and all-or-nothing writing.",
         properties: S.source.merging([
             "every": S.int("Pages per file.", min: 1),
             "ranges": S.array("One page range per output file, e.g. [\"1-3\", \"4-10\"].", items: ["type": "string"], min: 1),

@@ -34,7 +34,7 @@ enum PageSampler {
     /// sRGB bytes (RGBA, row 0 = top) of a page region in page space, white underneath; rotation-safe.
     /// `transform` maps the raster's coordinate space to page space (to read sideways text upright).
     static func raster(page: PDFPage, rect: CGRect, scale: CGFloat, transform: CGAffineTransform = .identity) -> (data: [UInt8], w: Int, h: Int)? {
-        let w = max(Int((rect.width * scale).rounded(.up)), 4), h = max(Int((rect.height * scale).rounded(.up)), 4)
+        let w = PageGeometry.pixels((rect.width * scale).rounded(.up), lo: 4, hi: 8192), h = PageGeometry.pixels((rect.height * scale).rounded(.up), lo: 4, hi: 8192)
         var data = [UInt8](repeating: 255, count: w * h * 4)
         let ok = data.withUnsafeMutableBytes { ptr -> Bool in
             guard let ctx = CGContext(data: ptr.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
