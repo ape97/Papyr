@@ -58,7 +58,10 @@ enum SelfTestCorpus {
                     let hits = Redactor.marksForSearch(word, in: doc)
                     if !hits.isEmpty {
                         um.beginUndoGrouping(); file.add(hits, name: "Mark"); um.endUndoGrouping()
-                        um.beginUndoGrouping(); let n = (try? file.applyRedactionsNow(dpi: 150)) ?? 0; um.endUndoGrouping()
+                        um.beginUndoGrouping(); var n = 0
+                        do { n = try file.applyRedactionsNow(dpi: 150) } catch { row.notes.append("redact error: \(error.localizedDescription)") }
+                        um.endUndoGrouping()
+                        row.notes.append("marks \(hits.count) on pages \(Set(hits.map { doc.index(for: $0.0) }).sorted()) box \(page.bounds(for: .cropBox).size) rot \(page.rotation)")
                         let left = Redactor.pending(in: doc).count
                         let remaining = (0..<doc.pageCount).contains { (doc.page(at: $0)?.string ?? "").contains(word) }
                         if n == 0 || left > 0 { row.failures.append("redaction not applied") }
