@@ -11,7 +11,9 @@ extension Notification.Name {
 final class PDFFile: ReferenceFileDocument {
     static var readableContentTypes: [UTType] {
         var t: [UTType] = [.pdf, .image, .rtf, .plainText, .html]
-        t += ["org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc"].compactMap { UTType($0) }
+        t += ["org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc",
+              "net.daringfireball.markdown", "org.oasis-open.opendocument.text", "com.apple.iwork.pages.sffpages"].compactMap { UTType($0) }
+        t += ["md", "markdown", "pages"].compactMap { UTType(filenameExtension: $0) }
         return t
     }
     static var writableContentTypes: [UTType] { [.pdf] }

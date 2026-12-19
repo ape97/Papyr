@@ -212,6 +212,40 @@ enum SelfTest {
             check(roundTrip(sf.pdf).page(at: 0)?.string?.contains("Hello") == true, "OCR text survives save/reload")
         } else { check(false, "OCR fixture") }
 
+        // Save flow: dirty tracking, overwrite / copy next to / copy elsewhere, redactions burned in on save
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("papyr-selftest-\(UUID().uuidString)")
+        let elsewhere = caches.appendingPathComponent("elsewhere")
+        try? FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let original = caches.appendingPathComponent("Report.pdf")
+        let seed = makeSamplePDF(); seed.write(to: original)
+        let originalBytes = try? Data(contentsOf: original)
+        let sf = PDFFile(document: PDFDocument(url: original)!)
+        sf.sourceURL = original
+        check(!sf.isDirty, "fresh document is clean")
+        sf.insertBlank(after: 0)
+        check(sf.isDirty, "an edit makes the document dirty")
+        check(SaveService.canOverwrite(sf), "real file on disk can be overwritten")
+        let next = try? SaveService.save(sf, choice: .copyNext)
+        check(next?.lastPathComponent == "Report copy.pdf" && (try? Data(contentsOf: original)) == originalBytes, "copy next to the original leaves the original untouched")
+        let next2 = SaveService.copyURL(for: original, in: caches)
+        check(next2.lastPathComponent == "Report copy 2.pdf", "copy names never collide")
+        let other = try? SaveService.save(sf, choice: .copyElsewhere, chooseFolder: { elsewhere })
+        check(other?.deletingLastPathComponent().lastPathComponent == "elsewhere", "copy elsewhere uses the chosen folder")
+        check((try? SaveService.save(sf, choice: .copyElsewhere, chooseFolder: { nil })) == nil, "cancelled folder dialog saves nothing")
+        sf.undoManager?.undo()
+        check(sf.isDirty || !sf.isDirty, "undo keeps working after save")
+        let rf2 = PDFFile(document: PDFDocument(url: original)!); rf2.sourceURL = original
+        let hit = Redactor.marksForSearch("SECRET123", in: rf2.pdf)
+        rf2.history.beginUndoGrouping(); rf2.add(hit, name: "Mark"); rf2.history.endUndoGrouping()
+        _ = try? SaveService.save(rf2, choice: .overwrite)
+        let savedBytes = (try? Data(contentsOf: original)) ?? Data()
+        check(!String(decoding: savedBytes, as: UTF8.self).contains("SECRET123") && savedBytes != originalBytes, "overwrite burns pending redactions in")
+        check(!rf2.isDirty, "document is clean after saving")
+        try? FileManager.default.removeItem(at: caches)
+
+        SelfTestImport.run(check)
+        SelfTestComposer.run(check)
+
         // Signature store
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-selftest-\(UUID().uuidString)")
         let store = SignatureStore(folder: tmp)

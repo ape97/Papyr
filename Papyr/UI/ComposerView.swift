@@ -1,0 +1,196 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+/// Stores the writing window's draft as flat RTFD data (keeps images) in a folder.
+struct ComposerDraft {
+    let folder: URL
+    var file: URL { folder.appendingPathComponent("draft.rtf") }
+
+    static var standard: ComposerDraft {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return ComposerDraft(folder: base.appendingPathComponent("Papyr"))
+    }
+
+    func save(_ text: NSAttributedString) {
+        let range = NSRange(location: 0, length: text.length)
+        guard let data = text.rtfd(from: range, documentAttributes: [:]) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+    }
+
+    func load() -> NSAttributedString? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        for type in [NSAttributedString.DocumentType.rtfd, .rtf] {
+            if let s = try? NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil) { return s }
+        }
+        return nil
+    }
+
+    func clear() { try? FileManager.default.removeItem(at: file) }
+}
+
+/// NSTextView that shows a placeholder while empty.
+final class ComposerTextView: NSTextView {
+    var placeholder = ""
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !placeholder.isEmpty else { return }
+        let attrs: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.gray]
+        placeholder.draw(at: NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0), y: textContainerInset.height), withAttributes: attrs)
+    }
+}
+
+@MainActor
+@Observable
+final class ComposerModel {
+    @ObservationIgnored weak var textView: ComposerTextView?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored let draft = ComposerDraft.standard
+    var isEmpty = true
+    var error: String?
+
+    func textChanged() {
+        isEmpty = (textView?.string ?? "").isEmpty
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { self?.saveNow() }
+        }
+    }
+
+    func saveNow() {
+        saveTask?.cancel()
+        guard let storage = textView?.textStorage else { return }
+        if storage.length == 0 { draft.clear() } else { draft.save(storage) }
+    }
+
+    func restore() {
+        guard let textView, textView.string.isEmpty, let text = draft.load() else { return }
+        textView.textStorage?.setAttributedString(text)
+        isEmpty = text.length == 0
+    }
+
+    func clear() {
+        guard let textView else { return }
+        textView.textStorage?.setAttributedString(NSAttributedString())
+        textView.font = .systemFont(ofSize: 12)
+        textView.typingAttributes = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.black]
+        draft.clear()
+        isEmpty = true
+    }
+
+    func openTextFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.rtf, .rtfd, .plainText, .html, UTType(filenameExtension: "docx"), UTType(filenameExtension: "doc")].compactMap { $0 }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let text = try NSAttributedString(url: url, options: [:], documentAttributes: nil)
+            textView?.textStorage?.setAttributedString(text)
+            textChanged()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func createPDF() {
+        guard let storage = textView?.textStorage else { return }
+        let doc = TextPaginator.document(from: storage)
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Papyr", isDirectory: true)
+        let url = dir.appendingPathComponent(Self.fileName(for: storage.string) + ".pdf")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard doc.write(to: url) else { error = String(localized: "The PDF could not be created."); return }
+        saveNow()
+        NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { [weak self] _, _, err in
+            if let err { Task { @MainActor in self?.error = err.localizedDescription } }
+        }
+    }
+
+    nonisolated static func fileName(for text: String) -> String {
+        let words = text.split(whereSeparator: { $0.isWhitespace }).prefix(5).joined(separator: " ")
+        let clean = String(words.unicodeScalars.filter { !"/:\\?*\"<>|".unicodeScalars.contains($0) && !$0.properties.isDefaultIgnorableCodePoint }.map(Character.init))
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.controlCharacters))
+        return clean.isEmpty ? "Document" : String(clean.prefix(60))
+    }
+}
+
+struct ComposerView: View {
+    @State private var model = ComposerModel()
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.86)
+            ComposerEditor(model: model)
+                .frame(minWidth: 595, idealWidth: 595, maxWidth: 760)
+                .background(Color.white)
+                .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
+                .padding(.vertical, 12)
+        }
+        .frame(minWidth: 640, minHeight: 480)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Button("New", systemImage: "doc") { model.clear() }.disabled(model.isEmpty)
+                Button("Open Text File…", systemImage: "folder") { model.openTextFile() }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Create PDF", systemImage: "doc.richtext") { model.createPDF() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+            }
+        }
+        .alert("Error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(model.error ?? "") }
+        .onDisappear { model.saveNow() }
+    }
+}
+
+struct ComposerEditor: NSViewRepresentable {
+    let model: ComposerModel
+
+    func makeCoordinator() -> Coordinator { Coordinator(model) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .white
+        scroll.appearance = NSAppearance(named: .aqua)
+        let tv = ComposerTextView(frame: NSRect(x: 0, y: 0, width: 595, height: 842))
+        tv.minSize = NSSize(width: 0, height: 0)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainerInset = NSSize(width: 40, height: 40)
+        tv.isRichText = true
+        tv.importsGraphics = true
+        tv.allowsImageEditing = true
+        tv.allowsUndo = true
+        tv.usesFontPanel = true
+        tv.usesRuler = true
+        tv.usesInspectorBar = true
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.drawsBackground = true
+        tv.backgroundColor = .white
+        tv.insertionPointColor = .black
+        tv.font = .systemFont(ofSize: 12)
+        tv.textColor = .black
+        tv.typingAttributes = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.black]
+        tv.placeholder = String(localized: "Start typing…")
+        tv.delegate = context.coordinator
+        scroll.documentView = tv
+        model.textView = tv
+        model.restore()
+        DispatchQueue.main.async { tv.window?.makeFirstResponder(tv) }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {}
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        let model: ComposerModel
+        init(_ model: ComposerModel) { self.model = model }
+        func textDidChange(_ notification: Notification) { model.textChanged() }
+    }
+}

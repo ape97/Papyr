@@ -45,7 +45,7 @@ targets:
           - CFBundleTypeName: Text Document
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
-            LSItemContentTypes: [public.rtf, public.plain-text, public.html, org.openxmlformats.wordprocessingml.document, com.microsoft.word.doc]
+            LSItemContentTypes: [public.rtf, public.plain-text, public.html, org.openxmlformats.wordprocessingml.document, com.microsoft.word.doc, net.daringfireball.markdown, org.oasis-open.opendocument.text, com.apple.iwork.pages.sffpages]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.ape97.papyr

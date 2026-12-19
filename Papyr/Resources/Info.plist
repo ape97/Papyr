@@ -46,6 +46,9 @@
 				<string>public.html</string>
 				<string>org.openxmlformats.wordprocessingml.document</string>
 				<string>com.microsoft.word.doc</string>
+				<string>net.daringfireball.markdown</string>
+				<string>org.oasis-open.opendocument.text</string>
+				<string>com.apple.iwork.pages.sffpages</string>
 			</array>
 		</dict>
 	</array>

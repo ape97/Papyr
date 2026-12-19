@@ -6,6 +6,8 @@ struct PapyrApp: App {
     @FocusedValue(\.workspace) private var ws
 
     var body: some Scene {
+        Window("Papyr", id: "welcome") { WelcomeView() }
+            .windowResizability(.contentSize)
         DocumentGroup(newDocument: { PDFFile() }) { config in
             ContentView(file: config.document, url: config.fileURL).id(ObjectIdentifier(config.document))
         }
@@ -32,11 +34,14 @@ struct PapyrApp: App {
             }
             CommandGroup(after: .newItem) {
                 LibraryCommand()
+                WelcomeCommand()
             }
             CommandGroup(after: .appInfo) {
                 Button("Make Papyr the Default PDF App") { Actions.makeDefaultPDFApp(ws) }
             }
         }
+        Window("Write", id: "composer") { ComposerView() }
+            .defaultSize(width: 760, height: 860)
         Window("PDF Library", id: "library") { LibraryView() }
             .defaultSize(width: 900, height: 640)
     }
@@ -51,6 +56,11 @@ extension PapyrApp {
         guard let h = ws?.file.history else { return }
         redo ? h.redo() : h.undo()
     }
+}
+
+struct WelcomeCommand: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View { Button("Show Welcome Window") { openWindow(id: "welcome") }.keyboardShortcut("0", modifiers: .command) }
 }
 
 struct LibraryCommand: View {
@@ -72,7 +82,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateCancel
     }
 
+    /// No file dialog and no empty document at launch: the welcome window is the start screen.
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if ProcessInfo.processInfo.environment["PAPYR_SELFTEST"] != nil { SelfTest.run() }
+        // Once a document window shows up the start screen has done its job.
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main) { note in
+            guard let win = note.object as? NSWindow, NSDocumentController.shared.document(for: win) != nil else { return }
+            NSApp.windows.filter { $0.identifier?.rawValue == "welcome" }.forEach { $0.close() }
+        }
     }
 }

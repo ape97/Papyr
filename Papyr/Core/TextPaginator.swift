@@ -1,0 +1,68 @@
+import AppKit
+import PDFKit
+
+/// Lays rich text out on PDF pages with TextKit (one text container per page), so attachments,
+/// paragraph styles, lists and backgrounds render as in a text view.
+enum TextPaginator {
+    static func document(from text: NSAttributedString, pageSize: CGSize = CGSize(width: 595, height: 842), margin: CGFloat = 56) -> PDFDocument {
+        let source = NSMutableAttributedString(attributedString: text)
+        let full = NSRange(location: 0, length: source.length)
+        source.enumerateAttribute(.foregroundColor, in: full) { value, range, _ in
+            if value == nil { source.addAttribute(.foregroundColor, value: NSColor.black, range: range) }
+        }
+        if source.length > 0, source.attribute(.font, at: 0, effectiveRange: nil) == nil {
+            source.addAttribute(.font, value: NSFont.systemFont(ofSize: 12), range: full)
+        }
+
+        let storage = NSTextStorage(attributedString: source)
+        let layout = NSLayoutManager()
+        layout.allowsNonContiguousLayout = true
+        storage.addLayoutManager(layout)
+        let area = CGSize(width: max(pageSize.width - 2 * margin, 1), height: max(pageSize.height - 2 * margin, 1))
+        // Containers are added in doubling batches: adding them one by one re-lays the whole tail each time (quadratic).
+        let total = layout.numberOfGlyphs
+        let maxPages = 5000
+        var batch = 8
+        func covered() -> Bool {
+            total == 0 || layout.textContainer(forGlyphAt: total - 1, effectiveRange: nil, withoutAdditionalLayout: true) != nil
+        }
+        while true {
+            for _ in 0..<batch {
+                let container = NSTextContainer(size: area)
+                container.lineFragmentPadding = 0
+                layout.addTextContainer(container)
+            }
+            layout.ensureLayout(forGlyphRange: NSRange(location: 0, length: total))
+            if covered() || layout.textContainers.count >= maxPages { break }
+            batch = layout.textContainers.count
+        }
+        var containers = layout.textContainers
+        while containers.count > 1, let last = containers.last, layout.glyphRange(for: last).length == 0 { containers.removeLast() }
+
+        let out = NSMutableData()
+        guard let consumer = CGDataConsumer(data: out as CFMutableData) else { return Importer.blankDocument() }
+        var box = CGRect(origin: .zero, size: pageSize)
+        guard let cg = CGContext(consumer: consumer, mediaBox: &box, nil) else { return Importer.blankDocument() }
+        let appearance = NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
+        for container in containers {
+            cg.beginPDFPage(nil)
+            cg.saveGState()
+            cg.translateBy(x: 0, y: pageSize.height)
+            cg.scaleBy(x: 1, y: -1)
+            let gc = NSGraphicsContext(cgContext: cg, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = gc
+            appearance.performAsCurrentDrawingAppearance {
+                let glyphs = layout.glyphRange(for: container)
+                let origin = CGPoint(x: margin, y: margin)
+                layout.drawBackground(forGlyphRange: glyphs, at: origin)
+                layout.drawGlyphs(forGlyphRange: glyphs, at: origin)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            cg.restoreGState()
+            cg.endPDFPage()
+        }
+        cg.closePDF()
+        return PDFDocument(data: out as Data) ?? Importer.blankDocument()
+    }
+}

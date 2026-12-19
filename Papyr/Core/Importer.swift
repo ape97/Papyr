@@ -3,7 +3,7 @@ import PDFKit
 import UniformTypeIdentifiers
 import ImageIO
 
-/// Turns any supported file (PDF, images, RTF/HTML/plain text, Word) into a PDFDocument.
+/// Turns any supported file (PDF, images, RTF/HTML/plain text/Markdown, Word, ODT, Pages) into a PDFDocument.
 enum Importer {
     static let a4 = CGRect(x: 0, y: 0, width: 595, height: 842)
 
@@ -13,6 +13,9 @@ enum Importer {
             return doc
         }
         if type.conforms(to: .image) { return try imageDocument(data) }
+        if type.identifier == "com.apple.iwork.pages.sffpages" || type.preferredFilenameExtension == "pages" {
+            return try PagesImporter.document(from: data)
+        }
         return try textDocument(data, type: type)
     }
 
@@ -77,12 +80,17 @@ enum Importer {
 
     static func textDocument(_ data: Data, type: UTType) throws -> PDFDocument {
         var docType: NSAttributedString.DocumentType = .plain
+        let ext = type.preferredFilenameExtension?.lowercased()
+        let isMarkdown = type.identifier == "net.daringfireball.markdown" || ext == "md" || ext == "markdown"
         if type.conforms(to: .rtf) { docType = .rtf }
         else if type.conforms(to: .html) { docType = .html }
         else if type.identifier == "org.openxmlformats.wordprocessingml.document" { docType = .officeOpenXML }
         else if type.identifier == "com.microsoft.word.doc" { docType = .docFormat }
+        else if type.identifier == "org.oasis-open.opendocument.text" { docType = .openDocument }
         let attributed: NSAttributedString
-        if docType == .plain {
+        if isMarkdown {
+            attributed = MarkdownRenderer.attributedString(from: String(decoding: data, as: UTF8.self))
+        } else if docType == .plain {
             let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
             attributed = NSAttributedString(string: text, attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular),
@@ -96,27 +104,6 @@ enum Importer {
 
     /// Lays an attributed string out on A4 pages with 56 pt margins.
     static func paginate(_ source: NSAttributedString) -> PDFDocument {
-        let text = NSMutableAttributedString(attributedString: source)
-        text.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            if value == nil { text.addAttribute(.foregroundColor, value: NSColor.black, range: range) }
-        }
-        let out = NSMutableData()
-        let consumer = CGDataConsumer(data: out as CFMutableData)!
-        var box = a4
-        let ctx = CGContext(consumer: consumer, mediaBox: &box, nil)!
-        let framesetter = CTFramesetterCreateWithAttributedString(text)
-        let area = a4.insetBy(dx: 56, dy: 56)
-        var location = 0
-        repeat {
-            ctx.beginPDFPage(nil)
-            let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: location, length: 0), CGPath(rect: area, transform: nil), nil)
-            CTFrameDraw(frame, ctx)
-            ctx.endPDFPage()
-            let visible = CTFrameGetVisibleStringRange(frame)
-            if visible.length == 0 { break }
-            location += visible.length
-        } while location < text.length
-        ctx.closePDF()
-        return PDFDocument(data: out as Data) ?? blankDocument()
+        TextPaginator.document(from: source)
     }
 }

@@ -51,7 +51,7 @@ enum SaveService {
 
     /// Burns in pending redactions, then writes. Returns the written file, or nil if the person cancelled a dialog.
     @discardableResult
-    static func save(_ f: PDFFile, choice: SaveChoice, chooseFolder: () -> URL? = SaveService.askFolder, askName: () -> URL? = SaveService.askNewFile) throws -> URL? {
+    static func save(_ f: PDFFile, choice: SaveChoice, chooseFolder: (() -> URL?)? = nil, askName: (() -> URL?)? = nil) throws -> URL? {
         let target: URL
         switch choice {
         case .overwrite where canOverwrite(f):
@@ -59,10 +59,10 @@ enum SaveService {
         case .copyNext where hasSource(f):
             target = copyURL(for: f.sourceURL!, in: f.sourceURL!.deletingLastPathComponent())
         case .copyElsewhere where hasSource(f):
-            guard let folder = chooseFolder() else { return nil }
+            guard let folder = (chooseFolder ?? Self.askFolder)() else { return nil }
             target = copyURL(for: f.sourceURL!, in: folder)
         default:
-            guard let url = askName() else { return nil }
+            guard let url = (askName ?? Self.askNewFile)() else { return nil }
             target = url
         }
         f.applyRedactionsNow()
