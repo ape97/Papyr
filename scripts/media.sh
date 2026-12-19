@@ -4,6 +4,7 @@
 # Usage: scripts/media.sh [scene …]   (needs a Release build in $PAPYR_BUILD_DIR, default build/, and Screen Recording for the terminal)
 set -uo pipefail
 cd "${0:A:h}/.."
+trap "$PWD/scripts/unregister-build.sh" EXIT   # keep build copies out of Launchpad
 export PAPYR_BUILD_DIR="${PAPYR_BUILD_DIR:-build}"
 app="$PAPYR_BUILD_DIR/Build/Products/Release/Papyr.app/Contents/MacOS/Papyr"
 [[ -x $app ]] || { print "media: no build at $app (run PAPYR_BUILD_DIR=$PAPYR_BUILD_DIR scripts/check.sh)"; exit 1 }
