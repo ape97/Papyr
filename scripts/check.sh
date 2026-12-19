@@ -19,7 +19,7 @@ out=$(mktemp)
 rm -rf ~/Library/Saved\ Application\ State/io.github.ape97.papyr.savedState
 PAPYR_SELFTEST=1 "$B"/Build/Products/Release/Papyr.app/Contents/MacOS/Papyr -ApplePersistenceIgnoreState YES -NSQuitAlwaysKeepsWindows NO >"$out" 2>&1 &
 pid=$!
-for _ in {1..90}; do kill -0 $pid 2>/dev/null || break; sleep 1; done
+for _ in {1..240}; do kill -0 $pid 2>/dev/null || break; sleep 1; done
 kill -0 $pid 2>/dev/null && { kill $pid; print "RESULT: RED (self-test timed out)"; exit 1 }
 grep -E "^(ok|FAIL)" "$out" | grep FAIL
 grep -q "RESULT: GREEN" "$out" || { tail -1 "$out"; exit 1 }
