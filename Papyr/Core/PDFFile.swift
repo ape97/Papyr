@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 extension Notification.Name {
     static let papyrPagesChanged = Notification.Name("papyr.pagesChanged")
     static let papyrContentChanged = Notification.Name("papyr.contentChanged")
+    /// Pages from another file or a drop were inserted (userInfo "pages"); the window may offer to match their size.
+    static let papyrPagesInserted = Notification.Name("papyr.pagesInserted")
 }
 
 /// One open document: the PDF, its undo history and every edit operation.
@@ -286,6 +288,7 @@ final class PDFFile: ReferenceFileDocument {
         touch(pages)
         perform(name, redo: { pages.enumerated().forEach { doc.insert($1, at: i + $0) } },
                 undo: { pages.forEach { doc.removePage(at: doc.index(for: $0)) } }, pages: true)
+        if name == "Insert Pages" { NotificationCenter.default.post(name: .papyrPagesInserted, object: self, userInfo: ["pages": pages]) }
     }
 
     func insertBlank(after index: Int) {

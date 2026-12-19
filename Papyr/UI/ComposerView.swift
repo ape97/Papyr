@@ -109,7 +109,7 @@ final class ComposerModel {
 
     func createPDF() {
         guard let storage = textView?.textStorage else { return }
-        let doc = TextPaginator.document(from: storage)
+        let doc = TextPaginator.document(from: storage, pageSize: Self.paper.size)
         // Own folder per document: equal names must never reuse (or show) an older file.
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Papyr", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -120,6 +120,12 @@ final class ComposerModel {
         NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { [weak self] _, _, err in
             if let err { Task { @MainActor in self?.error = err.localizedDescription } }
         }
+    }
+
+    /// Paper of the created PDF (toolbar choice; A4, or Letter where that is the norm).
+    static let paperKey = "composerPaper"
+    static var paper: PageTools.Paper {
+        UserDefaults.standard.string(forKey: paperKey).flatMap(PageTools.Paper.named) ?? SizeMatch.defaultPaper
     }
 
     nonisolated static func fileName(for text: String) -> String {
@@ -133,6 +139,7 @@ final class ComposerModel {
 struct ComposerView: View {
     @State private var model = ComposerModel()
     @State private var confirmNew = false
+    @AppStorage(ComposerModel.paperKey) private var paper = SizeMatch.defaultPaper.name
 
     var body: some View {
         ZStack {
@@ -148,6 +155,12 @@ struct ComposerView: View {
             ToolbarItemGroup(placement: .navigation) {
                 Button("New", systemImage: "doc") { confirmNew = true }.disabled(model.isEmpty).help("Start a new document")
                 Button("Open Text File…", systemImage: "folder") { model.openTextFile() }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Picker("Page Size", selection: $paper) {
+                    ForEach(SizeMatch.papers, id: \.name) { Text($0.name).tag($0.name) }
+                }
+                .pickerStyle(.menu).fixedSize().help("Paper size of the PDF").accessibilityLabel("Page Size")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button("Create PDF", systemImage: "doc.richtext") { model.createPDF() }

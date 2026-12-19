@@ -29,7 +29,10 @@ struct ContentView: View {
         } detail: {
             ZStack(alignment: .bottom) {
                 PDFViewRepresentable(workspace: ws)
-                ToolDock(ws: ws).padding(.bottom, 16)
+                VStack(spacing: 10) {
+                    if let hint = ws.sizeHint { SizeChip(ws: ws, hint: hint).transition(.move(edge: .bottom).combined(with: .opacity)) }
+                    ToolDock(ws: ws)
+                }.padding(.bottom, 16)
                 PageChip(ws: ws).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(16)
                 if ws.hasForm && ws.tool == .browse { FormHint().frame(maxHeight: .infinity, alignment: .top).padding(.top, 12) }
                 if !ws.matches.isEmpty { matchBar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12) }
@@ -57,7 +60,9 @@ struct ContentView: View {
         .sheet(isPresented: $ws.showMetadataSheet) { MetadataSheet(ws: ws) }
         .background(WindowGuard(ws: ws))
         .sheet(isPresented: $ws.showSaveSheet) { SaveSheet(ws: ws) }
+        .sheet(item: $ws.pageTool) { tool in PageToolSheet(ws: ws, tool: tool) }
         .onAppear {
+            if file.convertedFrom?.conforms(to: .image) == true, !file.isDirty { ws.sizeHint = SizeMatch.forImages(file.pdf) }
             ws.refreshRedactionCount()
             ws.startAutoOCR()
             if ProcessInfo.processInfo.environment["PAPYR_LIBRARY"] != nil { openWindow(id: "library") }   // snapshot hook
@@ -89,6 +94,11 @@ struct ContentView: View {
                 Button("Pages from File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: ws.currentPage) }
             } label: { Label("Add Pages", systemImage: "plus.rectangle.on.rectangle") }
                 .help("Add pages").accessibilityLabel("Add Pages")
+            Button { ws.showToolGrid.toggle() } label: { Label("Tools", systemImage: "wand.and.stars").labelStyle(.titleAndIcon) }
+                .help("Page tools: page size, page numbers, watermark, split and more (⇧⌘T)").accessibilityLabel("Tools")
+                .popover(isPresented: $ws.showToolGrid, arrowEdge: .bottom) {
+                    PageToolsGrid(ws: ws) { tool in ws.showToolGrid = false; ws.pageTool = tool }
+                }
             Button { ws.recognizeText() } label: { Label("Recognize Text", systemImage: "text.viewfinder") }
                 .help("Recognize text to make scans searchable").accessibilityLabel("Recognize Text")
         }
@@ -130,7 +140,7 @@ struct ContentView: View {
 
     private func busyOverlay(_ text: String) -> some View {
         VStack(spacing: 10) {
-            ProgressView(value: ws.progress ?? 0).frame(width: 220)
+            if let p = ws.progress { ProgressView(value: p).frame(width: 220) } else { ProgressView().controlSize(.small) }
             Text(text).font(.callout)
         }
         .padding(22).glassEffect(.regular, in: .rect(cornerRadius: 20))

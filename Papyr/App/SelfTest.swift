@@ -254,6 +254,7 @@ enum SelfTest {
         SelfTestRegion.run(check)
         SelfTestTools.run(check)
         SelfTestTools2.run(check)
+        await SelfTestToolsUI.run(check)
         await SelfTestSharp.run(check)
         SelfTestFormats.run(check)
         await SelfTestOCR.run(check)

@@ -124,6 +124,11 @@ final class Workspace {
     var showMetadataSheet = false
     var showAreYouSure = false
     var showSaveSheet = false
+    /// Page tools: the Tools popover, the open tool sheet, a running tool (pauses auto-OCR) and the size chip.
+    var showToolGrid = false
+    var pageTool: PageTool?
+    var toolRunning = false
+    var sizeHint: SizeMatch.Suggestion?
     var closeAfterSave = false
     var quitAfterSave = false
     var dirty = false
@@ -147,6 +152,10 @@ final class Workspace {
         observers.append(nc.addObserver(forName: .papyrContentChanged, object: file, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.contentChanged() }
         })
+        observers.append(nc.addObserver(forName: .papyrPagesInserted, object: file, queue: .main) { [weak self] note in
+            let pages = note.userInfo?["pages"] as? [PDFPage] ?? []
+            MainActor.assumeIsolated { self?.pagesInserted(pages) }
+        })
         for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange, .NSUndoManagerDidCloseUndoGroup] {
             observers.append(nc.addObserver(forName: name, object: file.history, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refreshUndo() }
@@ -160,7 +169,7 @@ final class Workspace {
         if autoOCR == nil {
             let auto = AutoOCR(file: file)
             auto.currentPage = { [weak self] in self?.currentPage ?? 0 }
-            auto.isPaused = { [weak self] in self?.busy != nil }
+            auto.isPaused = { [weak self] in self?.busy != nil || self?.toolRunning == true }
             auto.onProgress = { [weak self] p in
                 withAnimation(.easeInOut(duration: 0.3)) { self?.ocrProgress = p.map { (done: $0.0, total: $0.1) } }
             }
@@ -221,6 +230,36 @@ final class Workspace {
         refreshUndo()
         refreshForm()
         autoOCR?.kick()
+        if let hint = sizeHint, !hint.images, !hint.pages.contains(where: { file.pdf.index(for: $0) != NSNotFound }) { sizeHint = nil }
+    }
+
+    /// Pages from another file arrived: offer to match their size when it differs (earlier offers merge in).
+    func pagesInserted(_ pages: [PDFPage]) {
+        let earlier = sizeHint?.images == false ? sizeHint?.pages ?? [] : []
+        withAnimation(.snappy(duration: 0.25)) { sizeHint = SizeMatch.afterInsert(file.pdf, inserted: earlier + pages) }
+    }
+
+    /// The chip's action: one undo step.
+    func matchSizes(paper: PageTools.Paper? = nil) {
+        guard let hint = sizeHint, !toolRunning else { return }
+        toolRunning = true
+        Task {
+            defer { toolRunning = false }
+            do {
+                let n = try await PageToolRunner.match(file, hint, paper: paper)
+                withAnimation { sizeHint = nil }
+                show(String(localized: "\(plural(n, "page")) resized to \(paper?.name ?? hint.label)."))
+            } catch {
+                withAnimation { sizeHint = nil }
+                show(ToolSheetState.explain(error))
+            }
+        }
+    }
+
+    /// 0-based indices of the pages selected in the sidebar.
+    var selectedIndices: [Int] {
+        guard !selectedPages.isEmpty else { return [] }
+        return pages.enumerated().filter { selectedPages.contains(ObjectIdentifier($0.element)) }.map(\.offset)
     }
 
     func contentChanged() {

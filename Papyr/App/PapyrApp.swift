@@ -19,6 +19,12 @@ struct PapyrApp: App {
                     Button(tool.title) { ws?.tool = tool }.keyboardShortcut(KeyEquivalent(tool.shortcut), modifiers: [])
                         .disabled(ws == nil)
                 }
+                Divider()
+                Button("Page Tools…") { ws?.showToolGrid = true }.keyboardShortcut("t", modifiers: [.command, .shift])
+                    .disabled(ws == nil || ws?.file.pdf.isLocked == true)
+                ForEach(PageToolInfo.all) { info in
+                    Button(info.title + "…") { ws?.pageTool = info.tool }.disabled(ws.map { PageToolInfo.blocker($0.file) != nil } ?? true)
+                }
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { PapyrApp.undo(ws, redo: false) }.keyboardShortcut("z", modifiers: .command)
