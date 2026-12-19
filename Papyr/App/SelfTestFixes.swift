@@ -18,6 +18,15 @@ enum SelfTestFixes {
         exportsBurnMarks(check)
         protectedCopyScrubbed(check)
         offlineHTML(check)
+        printAndCopyGuard(check)
+        swapPathsKeepLinks(check)
+        linkRetargetSpeed(check)
+        reducedCopyKeepsTarget(check)
+        htmlEncodings(check)
+        htmlRemoteForms(check)
+        htmlLocalFiles(check)
+        metaLeftovers(check)
+        liftedNotice(check)
     }
 
     // MARK: 1 Extract and page images carry burned-in redactions
@@ -77,7 +86,7 @@ enum SelfTestFixes {
         } else { check(false, "fix6a: fixture") }
 
         // 5: reduced copy of a protected source stays protected; a locked one is refused
-        if let enc = try? PDFEncryptor.encrypt(textDoc(pages: 1), userPassword: "red pw 5", ownerPassword: nil, permissions: .init()),
+        if let enc = try? PDFEncryptor.encrypt(imageDoc(), userPassword: "red pw 5", ownerPassword: nil, permissions: .init()),
            let locked = PDFDocument(data: enc) {
             let dir = tempDir("red")
             defer { try? FileManager.default.removeItem(at: dir) }
@@ -89,8 +98,8 @@ enum SelfTestFixes {
             _ = lf.pdf.unlock(withPassword: "red pw 5"); lf.unlockPassword = "red pw 5"; lf.liftRestrictionsAfterUnlock()
             let outcome = try? Compression.writeReducedCopy(of: lf, to: target)
             let written = (try? Data(contentsOf: target)).flatMap(PDFDocument.init(data:))
-            check(outcome != nil && (written == nil || (written?.isLocked == true && written?.unlock(withPassword: "red pw 5") == true)),
-                  "fix5: reduced copy of a protected PDF is encrypted (or not written)")
+            check(outcome.map { $0.after < $0.before } == true && written?.isLocked == true && written?.unlock(withPassword: "red pw 5") == true,
+                  "fix5: reduced copy of a protected PDF is smaller and encrypted with its password")
             // locked share: original bytes as they are
             let src = dir.appendingPathComponent("locked.pdf")
             try? enc.write(to: src)
@@ -285,6 +294,241 @@ enum SelfTestFixes {
         check(doc?.string?.contains("Inside chapter") == true && doc?.string?.contains("OUTSIDESECRET") == false, "fix9: EPUB symlink outside the book is skipped")
     }
 
+    // MARK: R2-1 Print and copy never show text under pending marks
+
+    private static func printAndCopyGuard(_ check: (Bool, String) -> Void) {
+        let f = PDFFile(document: textDoc(pages: 2))
+        f.add(Redactor.marksForSearch("SECRETWORD", in: f.pdf).filter { f.pdf.index(for: $0.0) == 0 }, name: "Mark")
+        let view = try? Actions.printView(f, like: nil)
+        let printed = view?.document
+        check(printed?.pageCount == 2 && printed.map { Redactor.pending(in: $0).isEmpty } == true
+              && printed?.page(at: 0)?.string?.contains("SECRETWORD") == false && printed?.page(at: 1)?.string?.contains("SECRETWORD") == true,
+              "r2-1: print view shows the burned-in copy (marked text gone, rest intact)")
+        check(printed !== f.pdf && Redactor.pending(in: f.pdf).count == 1, "r2-1: print leaves the open document and its marks alone")
+        let g = PDFFile(document: textDoc(pages: 1))
+        g.add(Redactor.marksForSearch("SECRETWORD", in: g.pdf), name: "Mark")
+        g.redactionRender = { _, _, _, _ in nil }
+        var threw = false
+        do { _ = try Actions.printView(g, like: nil) } catch { threw = true }
+        check(threw, "r2-1: print refuses when a mark cannot be burned in")
+        let p0 = f.pdf.page(at: 0)!
+        let secret = f.pdf.findString("SECRETWORD", withOptions: []).first { $0.pages.first === p0 }
+        let plain = f.pdf.findString("Page 1", withOptions: []).first
+        check(secret.map(Redactor.covers) == true && plain.map(Redactor.covers) == false,
+              "r2-1: copy guard blocks a selection under a mark, allows other text")
+        let markRect = Redactor.marks(on: p0).first?.bounds ?? .zero
+        check(Redactor.covers(markRect.insetBy(dx: 2, dy: 2), on: p0) && !Redactor.covers(CGRect(x: 10, y: 10, width: 40, height: 40), on: p0),
+              "r2-1: region copy detects marks in the region")
+    }
+
+    // MARK: R2-2 Every page swap path keeps outline and link targets
+
+    private static func swapPathsKeepLinks(_ check: (Bool, String) -> Void) {
+        let f = PDFFile(document: textDoc(pages: 4))
+        let um = UndoManager(); um.groupsByEvent = false; f.undoManager = um
+        let p0 = f.pdf.page(at: 0)!, p2 = f.pdf.page(at: 2)!
+        let root = PDFOutline(), entry = PDFOutline()
+        entry.label = "Chapter R2"
+        entry.destination = PDFDestination(page: p2, at: CGPoint(x: 0, y: 500))
+        root.insertChild(entry, at: 0)
+        f.pdf.outlineRoot = root
+        let link = PDFAnnotation(bounds: CGRect(x: 50, y: 50, width: 100, height: 20), forType: .link, withProperties: nil)
+        link.destination = PDFDestination(page: p2, at: CGPoint(x: 0, y: 400))
+        p0.addAnnotation(link)
+        func targets(_ doc: PDFDocument) -> (Int?, Int?) {
+            let o = doc.outlineRoot?.child(at: 0)?.destination?.page.map(doc.index(for:))
+            let l = doc.page(at: 0)?.annotations.first { $0.type == "Link" }
+            let ld = l?.destination ?? (l?.action as? PDFActionGoTo)?.destination
+            return (o, ld?.page.map(doc.index(for:)))
+        }
+        um.beginUndoGrouping()
+        f.add(Redactor.marksForSearch("SECRETWORD", in: f.pdf).filter { $0.0 === p2 }, name: "Mark")
+        um.endUndoGrouping()
+        um.beginUndoGrouping()
+        _ = try? f.applyRedactionsNow(dpi: 72)
+        um.endUndoGrouping()
+        check(f.pdf.page(at: 2) !== p2 && targets(f.pdf) == (2, 2), "r2-2: redaction swap moves outline and link to the new page 3")
+        let back = (try? f.saveData()).flatMap(PDFDocument.init(data:))
+        check(back.map(targets) ?? (nil, nil) == (2, 2), "r2-2: outline and link point to page 3 after redact + save + reload")
+        um.undo()
+        let o = f.pdf.outlineRoot?.child(at: 0)?.destination?.page
+        check(f.pdf.page(at: 2) === p2 && o === p2 && link.destination?.page === p2, "r2-2: undo points them back to the original page")
+        um.redo()
+        check(f.pdf.page(at: 2) !== p2 && targets(f.pdf) == (2, 2) && f.pdf.outlineRoot?.child(at: 0)?.destination?.page === f.pdf.page(at: 2),
+              "r2-2: redo points them at the rebuilt page again")
+        let copy = try? f.detachedCopy()
+        let cb = (try? copy?.saveData()).flatMap(PDFDocument.init(data:))
+        check(cb.map(targets) ?? (nil, nil) == (2, 2), "r2-2: detached copy keeps the targets")
+    }
+
+    // MARK: R2-3 Link retargeting is one pass per batch
+
+    private static func linkRetargetSpeed(_ check: (Bool, String) -> Void) {
+        let n = 1500
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let ctx = CGContext(consumer: CGDataConsumer(data: data as CFMutableData)!, mediaBox: &box, nil)!
+        for _ in 0..<n { ctx.beginPDFPage(nil); ctx.endPDFPage() }
+        ctx.closePDF()
+        guard let gen = PDFDocument(data: data as Data) else { check(false, "r2-3: fixture"); return }
+        let root = PDFOutline()
+        for i in 0..<n {
+            let page = gen.page(at: i)!
+            for k in 0..<30 {
+                let a = PDFAnnotation(bounds: CGRect(x: 20, y: 20 + k * 25, width: 80, height: 20), forType: .link, withProperties: nil)
+                a.destination = PDFDestination(page: gen.page(at: (i * 7 + k * 53) % n)!, at: CGPoint(x: 0, y: 800))
+                page.addAnnotation(a)
+            }
+            let e = PDFOutline()
+            e.label = "Entry \(i)"
+            e.destination = PDFDestination(page: page, at: CGPoint(x: 0, y: 700))
+            root.insertChild(e, at: i)
+        }
+        gen.outlineRoot = root
+        let last = gen.page(at: n - 1)!; gen.removePage(at: n - 1); gen.insert(last, at: n - 1)
+        guard let bytes = gen.dataRepresentation(), let doc = PDFDocument(data: bytes), doc.pageCount == n else { check(false, "r2-3: fixture reload"); return }
+        let f = PDFFile(document: doc)
+        let um = UndoManager(); um.groupsByEvent = false; f.undoManager = um
+        func batch(_ offset: Int) -> (pairs: [(old: PDFPage, new: PDFPage)], swapped: Int, ms: Int) {
+            let pairs = stride(from: offset, to: n, by: n / 100).prefix(100).map { (old: doc.page(at: $0)!, new: Importer.blankPage(size: CGSize(width: 595, height: 842))) }
+            let start = Date()
+            um.beginUndoGrouping()
+            let swapped = f.replace(pairs, name: "Swap")
+            um.endUndoGrouping()
+            return (pairs, swapped, Int(Date().timeIntervalSince(start) * 1000))
+        }
+        // First batch pays PDFKit's one-time lazy parse of all 45000 annotations and their targets.
+        let cold = batch(0)
+        let entry = doc.outlineRoot?.child(at: 15)?.destination?.page
+        // link k = 1 on page 2 targets page (7 + 53) = 61, which was swapped
+        let l = doc.page(at: 1)?.annotations.first { $0.type == "Link" && abs($0.bounds.minY - 45) < 1 }
+        let ld = l?.destination ?? (l?.action as? PDFActionGoTo)?.destination
+        check(cold.swapped == 100 && entry === doc.page(at: 15) && entry !== cold.pairs[1].old && ld?.page === cold.pairs[4].new,
+              "r2-3: batch swap retargets outline and links (first batch \(cold.ms) ms incl. PDFKit's lazy annotation parse)")
+        let warm = batch(7)
+        let e22 = doc.outlineRoot?.child(at: 22)?.destination?.page
+        check(warm.swapped == 100 && e22 === warm.pairs[1].new && warm.ms < 300,
+              "r2-3: next swap of 100 pages in a 1500-page document with 45000 links: \(warm.ms) ms (< 300)")
+    }
+
+    // MARK: R2-7 Reduced copy never deletes an existing file
+
+    private static func reducedCopyKeepsTarget(_ check: (Bool, String) -> Void) {
+        let dir = tempDir("reduce2")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let target = dir.appendingPathComponent("keep.pdf")
+        let keep = Data("KEEP R2-7".utf8)
+        try? keep.write(to: target)
+        let o = Compression.writeReducedCopy(of: textDoc(pages: 1), to: target)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        check(o.map { $0.after >= $0.before } == true && (try? Data(contentsOf: target)) == keep && names == ["keep.pdf"],
+              "r2-7: a copy that is not smaller leaves the existing file as it was, no temp file left")
+        let o2 = Compression.writeReducedCopy(of: imageDoc(), to: target)
+        let names2 = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        check(o2.map { $0.after < $0.before } == true && (try? Data(contentsOf: target)).flatMap(PDFDocument.init(data:))?.pageCount == 1 && names2 == ["keep.pdf"],
+              "r2-7: a smaller copy replaces the file, no temp file left")
+    }
+
+    // MARK: R2-4 HTML import keeps the declared encoding and never loads remote resources
+
+    private static func importHTML(_ s: String, _ enc: String.Encoding) -> PDFDocument? {
+        s.data(using: enc).flatMap { try? Importer.document(from: $0, type: .html) }
+    }
+
+    private static func htmlEncodings(_ check: (Bool, String) -> Void) {
+        let pl = "Zażółć gęślą jaźń"
+        let a = importHTML("<html><head><meta charset=\"iso-8859-2\"></head><body><p>\(pl)</p></body></html>", .isoLatin2)
+        check(a?.string?.contains(pl) == true, "r2-4: iso-8859-2 page keeps its characters")
+        let jp = "日本語のテキスト"
+        let b = importHTML("<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=shift_jis\"></head><body><p>\(jp)</p></body></html>", .shiftJIS)
+        // PDF text extraction may return CJK radicals (U+2F47 for 日); compatibility mapping folds them back.
+        let bt = (b?.string ?? "").precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
+        check(bt.contains(jp), "r2-4: shift_jis page keeps its characters (\(bt.prefix(40)))")
+        var bom = Data([0xFF, 0xFE]); bom.append("<html><body><p>BOM \(pl)</p></body></html>".data(using: .utf16LittleEndian)!)
+        check((try? Importer.document(from: bom, type: .html))?.string?.contains("BOM \(pl)") == true, "r2-4: UTF-16 BOM page keeps its characters")
+        let t = importHTML("<html><body><p>Note: src=http://x.example/a stays</p><pre>&lt;img src=\"http://y.example/b\"&gt; url(http://z.example/c)</pre></body></html>", .utf8)
+        let text = t?.string ?? ""
+        check(text.contains("src=http://x.example/a stays") && text.contains("<img src=\"http://y.example/b\"> url(http://z.example/c)"),
+              "r2-4: URLs in text and <pre> are not rewritten")
+    }
+
+    private static func htmlRemoteForms(_ check: (Bool, String) -> Void) {
+        let s = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(s) }
+        var a = sockaddr_in()
+        a.sin_family = sa_family_t(AF_INET); a.sin_addr.s_addr = inet_addr("127.0.0.1"); a.sin_port = 0
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(s, $0, len) } }
+        _ = withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(s, $0, &len) } }
+        guard bound == 0, listen(s, 64) == 0 else { check(false, "r2-4: listener"); return }
+        _ = fcntl(s, F_SETFL, O_NONBLOCK)
+        let h = "127.0.0.1:\(UInt16(bigEndian: a.sin_port))"
+        let forms: [(String, String)] = [
+            ("decimal entity scheme", "<img src=\"h&#116;tp://\(h)/a.png\">"),
+            ("hex entity scheme", "<img src=\"&#x68;ttp://\(h)/b.png\">"),
+            ("svg image href", "<svg width=\"20\" height=\"20\"><image href=\"http://\(h)/c.png\" width=\"20\" height=\"20\"/></svg>"),
+            ("svg image xlink:href", "<svg width=\"20\" height=\"20\"><image xlink:href=\"http://\(h)/c2.png\" width=\"20\" height=\"20\"/></svg>"),
+            ("image href", "<image href=\"http://\(h)/d.png\">"),
+            ("protocol-relative", "<img src=\"//\(h)/e.png\"><img src=//\(h)/e2.png>"),
+            ("entity stylesheet link", "<link rel=\"stylesheet\" href=\"ht&#x74;p://\(h)/f.css\">"),
+            ("style attribute", "<p style=\"background: url(&quot;http://\(h)/g.png&quot;)\">x</p>"),
+            ("style block", "<style>@import \"http://\(h)/h.css\"; body { background: url(http://\(h)/i.png) }</style>"),
+            ("srcset", "<img srcset=\"http://\(h)/j.png 2x, data:, 1x\">"),
+            ("base href", "<base href=\"http://\(h)/\"><img src=\"k.png\">"),
+            ("css escape", "<div style=\"background:url(\\68 ttp://\(h)/l.png)\">y</div>"),
+        ]
+        for (name, body) in forms {
+            let html = "<html><head></head><body><p>Form R2 text</p>\(body)</body></html>"
+            let start = Date()
+            let doc = try? Importer.document(from: Data(html.utf8), type: .html)
+            let seconds = Date().timeIntervalSince(start)
+            var hits = 0
+            while true { let c = accept(s, nil, nil); if c < 0 { break }; close(c); hits += 1 }
+            check(doc?.string?.contains("Form R2 text") == true && hits == 0 && seconds < 3,
+                  "r2-4: \(name): \(hits) connections, \(String(format: "%.2f", seconds)) s")
+        }
+    }
+
+    private static func htmlLocalFiles(_ check: (Bool, String) -> Void) {
+        let dir = tempDir("html")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let book = dir.appendingPathComponent("book"), page = book.appendingPathComponent("text/page.html")
+        let html = """
+        <p>file text</p><img src="file:///etc/hosts"><img src="file://\(book.path)/img/ok.png"><img src="../img/ok2.png"><img src="../../secret.png"><img src="pic.png">
+        """
+        let out = String(decoding: OfflineHTML.make(Data(html.utf8), base: page, inside: book).data, as: UTF8.self)
+        check(!out.contains("/etc/hosts") && out.contains("\(book.path)/img/ok.png") && out.contains("../img/ok2.png")
+              && !out.contains("../../secret.png") && out.contains("\"pic.png\"") && out.contains("<p>file text</p>"),
+              "r2-4: file: and relative URLs outside the document folder are blocked, inside ones kept")
+        let noBase = String(decoding: OfflineHTML.make(Data(#"<img src="file:///etc/hosts">"#.utf8)).data, as: UTF8.self)
+        check(!noBase.contains("/etc/hosts"), "r2-4: without a folder every file: URL is blocked")
+    }
+
+    // MARK: R2-6 Metadata check reads through the encryption
+
+    private static func metaLeftovers(_ check: (Bool, String) -> Void) {
+        let pw = "meta pw 6"
+        guard let enc = try? PDFEncryptor.encrypt(textDoc(pages: 1, xmp: true), userPassword: pw, ownerPassword: nil, permissions: .init()),
+              let clean = try? PDFEncryptor.encrypt(textDoc(pages: 1), userPassword: pw, ownerPassword: nil, permissions: .init()) else {
+            check(false, "r2-6: fixture"); return
+        }
+        check(MetaScrub.leftovers(in: enc, password: pw)?.contains("XMP") == true, "r2-6: XMP found inside a protected file")
+        check(MetaScrub.leftovers(in: enc, password: "wrong") == nil && MetaScrub.leftovers(in: enc, password: nil) == nil,
+              "r2-6: no password, no verification")
+        check(MetaScrub.leftovers(in: clean, password: pw) == [], "r2-6: clean protected file has no leftovers")
+    }
+
+    // MARK: R2-8 Copies of lifted owner-restricted PDFs say so
+
+    private static func liftedNotice(_ check: (Bool, String) -> Void) {
+        guard let enc = try? PDFEncryptor.encrypt(textDoc(pages: 1), userPassword: "", ownerPassword: "o r2-8",
+                                                  permissions: .init(printing: true, copying: false, modifying: false, annotating: false)),
+              let r = PDFDocument(data: enc) else { check(false, "r2-8: fixture"); return }
+        check(ShareActions.liftedNotice(PDFFile(document: r)) == "Editing restrictions of the original were not carried over."
+              && ShareActions.liftedNotice(PDFFile(document: textDoc(pages: 1))) == nil,
+              "r2-8: share/export notice only for lifted owner restrictions")
+    }
+
     // MARK: Fixtures
 
     private static func has(_ data: Data, _ s: String) -> Bool { data.range(of: Data(s.utf8)) != nil }
@@ -299,6 +543,24 @@ enum SelfTestFixes {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-fix-\(tag)-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    /// One page with a large noisy photo-like image (reduces well).
+    static func imageDoc() -> PDFDocument {
+        let w = 1600, h = 1200
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let px = ctx.data!.assumingMemoryBound(to: UInt8.self)
+        var seed: UInt32 = 7
+        for i in 0..<(ctx.bytesPerRow * h) { seed = seed &* 1_103_515_245 &+ 12345; px[i] = UInt8(truncatingIfNeeded: seed >> 16) }
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let pdf = CGContext(consumer: CGDataConsumer(data: data as CFMutableData)!, mediaBox: &box, nil)!
+        pdf.beginPDFPage(nil)
+        pdf.draw(ctx.makeImage()!, in: CGRect(x: 0, y: 200, width: 595, height: 446))
+        pdf.endPDFPage()
+        pdf.closePDF()
+        return PDFDocument(data: data as Data)!
     }
 
     /// Text pages ("Page n SECRETWORD"), optionally with an XMP packet.

@@ -14,11 +14,7 @@ enum PageLinks {
     /// Re-points every outline entry below `item` in place.
     static func retarget(outline item: PDFOutline?, _ map: (PDFPage) -> PDFPage?) {
         guard let item else { return }
-        if let go = item.action as? PDFActionGoTo {
-            if let d = moved(go.destination, map) { go.destination = d; item.action = go }
-        } else if let d = moved(item.destination, map) {
-            item.destination = d
-        }
+        retarget(item: item, map)
         for i in 0..<item.numberOfChildren { retarget(outline: item.child(at: i), map) }
     }
 
@@ -30,6 +26,67 @@ enum PageLinks {
             } else if let d = moved(a.destination, map) {
                 a.destination = d
             }
+        }
+    }
+
+    /// Every outline entry and link annotation of a document, by target page. Built once per batch of swaps
+    /// (O(links + outline)); a swap then touches only the entries that point at a swapped page.
+    final class Index {
+        private enum Hit { case outline(PDFOutline), link(PDFAnnotation) }
+        private var hits: [ObjectIdentifier: [Hit]] = [:]
+
+        init(_ doc: PDFDocument) {
+            func walk(_ item: PDFOutline) {
+                if let p = target(of: item)?.page { hits[ObjectIdentifier(p), default: []].append(.outline(item)) }
+                for i in 0..<item.numberOfChildren { if let c = item.child(at: i) { walk(c) } }
+            }
+            if let root = doc.outlineRoot { walk(root) }
+            for i in 0..<doc.pageCount { if let p = doc.page(at: i) { add(linksOn: p) } }
+        }
+
+        /// Indexes the links of a page that was not in the document when the index was built.
+        func add(linksOn page: PDFPage) {
+            for a in PageLinks.links(on: page) {
+                if let p = PageLinks.target(of: a)?.page { hits[ObjectIdentifier(p), default: []].append(.link(a)) }
+            }
+        }
+
+        /// Re-points the entries of every `from` page to its `to` page. Returns the number of entries moved.
+        @discardableResult
+        func retarget(_ swaps: [(from: PDFPage, to: PDFPage)]) -> Int {
+            var map = [ObjectIdentifier: PDFPage]()
+            for s in swaps where s.from !== s.to { map[ObjectIdentifier(s.from)] = s.to }
+            let mapper: (PDFPage) -> PDFPage? = { map[ObjectIdentifier($0)] }
+            var moved = 0
+            for (key, to) in map {
+                guard let list = hits.removeValue(forKey: key) else { continue }
+                for hit in list {
+                    switch hit {
+                    case .outline(let o): PageLinks.retarget(item: o, mapper)
+                    case .link(let a): PageLinks.retarget(links: [a], mapper)
+                    }
+                }
+                hits[ObjectIdentifier(to), default: []].append(contentsOf: list)
+                moved += list.count
+            }
+            return moved
+        }
+    }
+
+    private static func target(of item: PDFOutline) -> PDFDestination? {
+        (item.action as? PDFActionGoTo)?.destination ?? item.destination
+    }
+
+    private static func target(of a: PDFAnnotation) -> PDFDestination? {
+        (a.action as? PDFActionGoTo)?.destination ?? a.destination
+    }
+
+    /// Re-points one outline entry (not its children).
+    private static func retarget(item: PDFOutline, _ map: (PDFPage) -> PDFPage?) {
+        if let go = item.action as? PDFActionGoTo {
+            if let d = moved(go.destination, map) { go.destination = d; item.action = go }
+        } else if let d = moved(item.destination, map) {
+            item.destination = d
         }
     }
 

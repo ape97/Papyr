@@ -178,37 +178,26 @@ enum Importer {
                 .foregroundColor: NSColor.black,
             ])
         } else if docType == .html {
-            attributed = try NSAttributedString(data: offlineHTML(data), options: htmlOptions(baseURL: nil), documentAttributes: nil)
+            let html = offlineHTML(data)
+            attributed = try NSAttributedString(data: html.data, options: htmlOptions(baseURL: nil, encoding: html.encoding), documentAttributes: nil)
         } else {
             attributed = try NSAttributedString(data: data, options: [.documentType: docType], documentAttributes: nil)
         }
         return paginate(attributed)
     }
 
-    /// HTML reading options: UTF-8 (see `offlineHTML`) and a load timeout as a backstop.
-    static func htmlOptions(baseURL: URL?) -> [NSAttributedString.DocumentReadingOptionKey: Any] {
+    /// HTML reading options: the encoding `offlineHTML` detected and kept, and a load timeout as a backstop.
+    static func htmlOptions(baseURL: URL?, encoding: String.Encoding = .utf8) -> [NSAttributedString.DocumentReadingOptionKey: Any] {
         var o: [NSAttributedString.DocumentReadingOptionKey: Any] = [
-            .documentType: NSAttributedString.DocumentType.html, .characterEncoding: String.Encoding.utf8.rawValue, .timeout: 15,
+            .documentType: NSAttributedString.DocumentType.html, .characterEncoding: encoding.rawValue, .timeout: 15,
         ]
         if let baseURL { o[.baseURL] = baseURL }
         return o
     }
 
-    /// The HTML importer fetches remote images, stylesheets and frames (and blocks until they load). Points every
-    /// remote resource URL at nothing; local files, data URLs and plain hyperlinks stay. Returns UTF-8.
-    static func offlineHTML(_ data: Data) -> Data {
-        let utf16 = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
-        var s = (utf16 ? String(data: data, encoding: .utf16) : nil) ?? String(data: data, encoding: .utf8)
-            ?? String(data: data, encoding: .windowsCP1252) ?? String(decoding: data, as: UTF8.self)
-        let remote = #"(?=[a-z][a-z0-9+.\-]*:|//)(?!file:|data:)"#
-        let rules: [(String, String)] = [
-            (#"(?i)<link\b(?=[^>]*\bhref\s*=\s*["']?\s*"# + remote + #")[^>]*>"#, ""),
-            (#"(?i)\b(src|srcset|background|poster|data|lowsrc|dynsrc|xlink:href)(\s*=\s*["']?\s*)"# + remote, "$1$2about:blank#"),
-            (#"(?i)url\(\s*(["']?)\s*"# + remote, "url($1about:blank#"),
-            (#"(?i)@import\s*(["'])\s*"# + remote, "@import $1about:blank#"),
-        ]
-        for (pattern, template) in rules { s = s.replacingOccurrences(of: pattern, with: template, options: .regularExpression) }
-        return Data(s.utf8)
+    /// HTML with every remote (or out-of-folder) resource URL pointed at nothing, in its own encoding (see `OfflineHTML`).
+    static func offlineHTML(_ data: Data, base: URL? = nil, inside: URL? = nil) -> (data: Data, encoding: String.Encoding) {
+        OfflineHTML.make(data, base: base, inside: inside)
     }
 
     /// Lays an attributed string out on A4 pages with 56 pt margins.

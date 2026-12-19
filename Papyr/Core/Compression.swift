@@ -6,15 +6,22 @@ enum Compression {
     struct Outcome { let before: Int; let after: Int }
 
     /// Writes an image-optimized copy to `url`. Returns the sizes, or nil if writing failed.
-    /// When the result is not smaller the file is removed and `after >= before` tells the caller.
+    /// The copy is written to a temp file next to `url` first; `url` is only replaced when the result is smaller,
+    /// otherwise it stays as it was (an existing file is never deleted) and `after >= before` tells the caller.
     static func writeReducedCopy(of pdf: PDFDocument, to url: URL) -> Outcome? {
         guard let original = pdf.dataRepresentation() else { return nil }
         var options: [PDFDocumentWriteOption: Any] = [.optimizeImagesForScreenOption: true, .saveImagesAsJPEGOption: true]
         // PDFKit's own image options leave most files unchanged; the system's "Reduce File Size" Quartz filter does the real work.
         if let filter = reduceFilter { options[PDFDocumentWriteOption(rawValue: "QuartzFilter")] = filter }
-        guard pdf.write(to: url, withOptions: options),
-              let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return nil }
-        if size >= original.count { try? FileManager.default.removeItem(at: url) }
+        let fm = FileManager.default
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).papyr-\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: tmp) }
+        guard pdf.write(to: tmp, withOptions: options),
+              let size = (try? tmp.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return nil }
+        guard size < original.count else { return Outcome(before: original.count, after: size) }
+        do {
+            if fm.fileExists(atPath: url.path) { _ = try fm.replaceItemAt(url, withItemAt: tmp) } else { try fm.moveItem(at: tmp, to: url) }
+        } catch { return nil }
         return Outcome(before: original.count, after: size)
     }
 

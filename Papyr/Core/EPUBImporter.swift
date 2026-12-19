@@ -38,7 +38,8 @@ enum EPUBImporter {
         for href in chapters {
             let url = base.appendingPathComponent(href.removingPercentEncoding ?? href).resolvingSymlinksInPath().standardizedFileURL
             guard url.path.hasPrefix(inside), let html = try? Data(contentsOf: url) else { continue }
-            guard let text = try? NSAttributedString(data: Importer.offlineHTML(html), options: Importer.htmlOptions(baseURL: url), documentAttributes: nil),
+            let clean = Importer.offlineHTML(html, base: url, inside: root)
+            guard let text = try? NSAttributedString(data: clean.data, options: Importer.htmlOptions(baseURL: url, encoding: clean.encoding), documentAttributes: nil),
                   text.string.trimmingCharacters(in: .whitespacesAndNewlines).count > 0 else { continue }
             let part = TextPaginator.document(from: text)
             for i in 0..<part.pageCount { if let p = part.page(at: i)?.copy() as? PDFPage { out.insert(p, at: out.pageCount) } }

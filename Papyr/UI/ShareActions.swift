@@ -14,6 +14,17 @@ enum ShareActions {
         Self.picker = picker
         let anchor = NSRect(x: canvas.bounds.maxX - 60, y: canvas.bounds.maxY - 40, width: 1, height: 1)
         picker.show(relativeTo: anchor, of: canvas, preferredEdge: .minY)
+        if let note = liftedNotice(ws.file) { ws.show(note) }
+    }
+
+    /// One line for every copy that leaves the app from a PDF whose owner-only restrictions were lifted on opening.
+    static func liftedNotice(_ file: PDFFile) -> String? {
+        file.restrictionsLifted ? String(localized: "Editing restrictions of the original were not carried over.") : nil
+    }
+
+    /// `text` plus the lifted-restrictions line when it applies.
+    static func withNotice(_ text: String, _ file: PDFFile) -> String {
+        liftedNotice(file).map { text + " " + $0 } ?? text
     }
 
     static func saveReducedCopy(_ ws: Workspace) {
@@ -31,7 +42,7 @@ enum ShareActions {
         if outcome.after >= outcome.before {
             ws.show("This PDF can't get any smaller.")
         } else {
-            ws.show("Reduced from \(Compression.describe(outcome.before)) to \(Compression.describe(outcome.after)).")
+            ws.show(withNotice("Reduced from \(Compression.describe(outcome.before)) to \(Compression.describe(outcome.after)).", ws.file))
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }

@@ -61,6 +61,7 @@ enum Actions {
         do {
             try SaveService.write(ws.file.exportData(pages: pages), to: url)
             NSWorkspace.shared.activateFileViewerSelecting([url])
+            if let note = ShareActions.liftedNotice(ws.file) { ws.show(note) }
         } catch {
             NSAlert(error: error).runModal()
         }
@@ -72,6 +73,7 @@ enum Actions {
         do {
             try SaveService.write(ws.file.exportData(), to: url)
             NSWorkspace.shared.activateFileViewerSelecting([url])
+            if let note = ShareActions.liftedNotice(ws.file) { ws.show(note) }
         } catch {
             NSAlert(error: error).runModal()
         }
@@ -107,6 +109,7 @@ enum Actions {
                 try png.write(to: dir.appendingPathComponent(String(format: "Page %03d.png", n)))
             }
             NSWorkspace.shared.open(dir)
+            if let note = ShareActions.liftedNotice(ws.file) { ws.show(note) }
         } catch {
             NSAlert(error: error).runModal()
         }
@@ -121,7 +124,31 @@ enum Actions {
         }
     }
 
+    /// Prints the burned-in copy (pending marks black, text beneath gone), never the open document; "Save as PDF" in
+    /// the print panel would otherwise write the covered text.
     static func print(_ ws: Workspace) {
-        ws.canvas?.print(with: NSPrintInfo.shared, autoRotate: true)
+        let view: PDFView
+        do { view = try printView(ws.file, like: ws.canvas) } catch { NSAlert(error: error).runModal(); return }
+        printing = view
+        view.print(with: NSPrintInfo.shared, autoRotate: true)
+    }
+
+    /// Kept alive while the print panel runs.
+    private static var printing: PDFView?
+
+    /// Private offscreen view of `detachedCopy()` with the canvas's layout; throws when a mark cannot be burned in.
+    static func printView(_ file: PDFFile, like canvas: PDFView?) throws -> PDFView {
+        let copy = try file.detachedCopy()
+        let view = PDFView(frame: canvas?.bounds ?? NSRect(x: 0, y: 0, width: 600, height: 800))
+        view.document = copy.pdf
+        if let canvas {
+            view.displayMode = canvas.displayMode
+            view.displayBox = canvas.displayBox
+            view.displaysAsBook = canvas.displaysAsBook
+            view.autoScales = canvas.autoScales
+            if !canvas.autoScales { view.scaleFactor = canvas.scaleFactor }
+            if let p = canvas.currentPage, let i = canvas.document?.index(for: p), i != NSNotFound, let q = copy.pdf.page(at: i) { view.go(to: q) }
+        }
+        return view
     }
 }

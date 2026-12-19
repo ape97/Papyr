@@ -196,27 +196,21 @@ final class PDFFile: ReferenceFileDocument {
     func replaceSilently(_ old: PDFPage, with new: PDFPage) -> Bool {
         let i = pdf.index(for: old)
         guard i != NSNotFound, !isTouched(old), !pdf.isLocked else { return false }
+        // Outline entries and links still name the old page object; move them to the new one. Indexed before the
+        // swap (PDFKit resolves targets lazily and loses them once the page is gone).
+        let index: PageLinks.Index
+        if let c = linkIndex, c.change == changeCount, c.doc === pdf { index = c.index } else { index = PageLinks.Index(pdf) }
         pdf.removePage(at: i)
         pdf.insert(new, at: i)
         touch([new])
-        // Outline entries and links still name the old page object; move them to the new one.
-        let map: (PDFPage) -> PDFPage? = { $0 === old ? new : nil }
-        PageLinks.retarget(outline: pdf.outlineRoot, map)
-        let onNew = PageLinks.links(on: new)
-        let links = linkAnnotations().filter { $0.page !== old } + onNew
-        PageLinks.retarget(links: links, map)
-        linkCache = (changeCount, links)
+        index.add(linksOn: new)
+        index.retarget([(old, new)])
+        linkIndex = (changeCount, pdf, index)
         return true
     }
 
-    /// Link annotations of the document, collected once per edit state (auto-OCR swaps many pages in a row).
-    private var linkCache: (change: Int, links: [PDFAnnotation])?
-    private func linkAnnotations() -> [PDFAnnotation] {
-        if let c = linkCache, c.change == changeCount { return c.links }
-        let links = (0..<pdf.pageCount).flatMap { pdf.page(at: $0).map(PageLinks.links(on:)) ?? [] }
-        linkCache = (changeCount, links)
-        return links
-    }
+    /// Link index kept for one edit state (auto-OCR swaps many pages in a row without changing it).
+    private var linkIndex: (change: Int, doc: PDFDocument, index: PageLinks.Index)?
 
     func notify(pages: Bool) {
         NotificationCenter.default.post(name: pages ? .papyrPagesChanged : .papyrContentChanged, object: self)
@@ -348,12 +342,19 @@ final class PDFFile: ReferenceFileDocument {
         guard !pairs.isEmpty else { return 0 }
         touch(pairs.flatMap { [$0.old, $0.new] })
         func swap(_ items: [(from: PDFPage, to: PDFPage)]) {
+            // Outline entries and links name page objects: move them along (redo and undo alike). Indexed before the
+            // swap: PDFKit resolves a target lazily and loses it once its page is gone.
+            let links = PageLinks.Index(doc)
+            var done: [(from: PDFPage, to: PDFPage)] = []
             for item in items {
                 let i = doc.index(for: item.from)
                 guard i != NSNotFound, i >= 0, i < doc.pageCount else { continue }
                 doc.removePage(at: i)
                 doc.insert(item.to, at: i)
+                links.add(linksOn: item.to)
+                done.append(item)
             }
+            links.retarget(done)
         }
         perform(name, redo: { swap(pairs.map { ($0.old, $0.new) }) }, undo: { swap(pairs.map { ($0.new, $0.old) }) }, pages: true)
         return pairs.count

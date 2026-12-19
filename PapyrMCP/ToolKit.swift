@@ -449,10 +449,18 @@ enum Files {
         if scrub && protection == nil { data = MetaScrub.apply(to: data, stripped: true, noProducer: false) }
         guard let check = PDFDocument(data: data), check.pageCount == doc.pageCount else { throw ToolError("The result failed verification; nothing was written.") }
         if scrub {
-            if let protection, check.isLocked { check.unlock(withPassword: protection.password) }
+            // read through the encryption with the output's own password; no verification means no output
+            if let protection, check.isLocked, !check.unlock(withPassword: protection.password) {
+                throw ToolError("The protected result could not be verified; nothing was written.")
+            }
+            guard let left = MetaScrub.leftovers(in: data, password: protection?.password) else {
+                throw ToolError("The result could not be verified; nothing was written.")
+            }
             let keys: [PDFDocumentAttribute] = [.titleAttribute, .authorAttribute, .subjectAttribute, .keywordsAttribute, .creatorAttribute]
-            let left = keys.contains { check.documentAttributes?[$0] != nil }
-            guard !left, protection != nil || !hasXMP(data) else { throw ToolError("Metadata could not be removed completely; nothing was written.") }
+            let attrLeft = keys.contains { check.documentAttributes?[$0] != nil }
+            guard left.isEmpty, !attrLeft, protection != nil || !hasXMP(data) else {
+                throw ToolError("Metadata could not be removed completely; nothing was written.")
+            }
         }
         do { try data.write(to: target, options: .atomic) } catch { throw ToolError("Could not write \(target.path): \(error.localizedDescription)") }
         var r: JSON = ["output": target.path, "pages": doc.pageCount, "bytes": data.count]
@@ -479,7 +487,11 @@ enum Files {
         }
     }
 
-    static func size(_ u: URL) -> Int { (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0 }
+    /// Size of the file a path names; symlinks are resolved first (their own size is the link's, not the file's).
+    static func size(_ u: URL) -> Int {
+        let real = URL(fileURLWithPath: u.path).resolvingSymlinksInPath()
+        return (try? FileManager.default.attributesOfItem(atPath: real.path))?[.size] as? Int ?? 0
+    }
 }
 
 // MARK: Rendering

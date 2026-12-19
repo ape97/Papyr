@@ -61,6 +61,28 @@ struct DocumentMetadata: Equatable {
 /// Byte-level clean-up of what PDFKit carries over: it keeps the XMP packet and orphaned source objects, and it
 /// stamps its own producer/dates on documents without them. Every edit keeps the byte length, so xref offsets stay valid.
 enum MetaScrub {
+    /// Metadata left in `data` (Info Title/Author/Subject/Keywords/Creator, an XMP stream), read through the
+    /// encryption with `password`. Nil when the bytes cannot be opened or unlocked, so nothing can be verified.
+    static func leftovers(in data: Data, password: String?) -> [String]? {
+        guard let p = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(p) else { return nil }
+        if !doc.isUnlocked { guard let password, doc.unlockWithPassword(password) else { return nil } }
+        guard let catalog = doc.catalog else { return nil }
+        var out: [String] = []
+        var stream: CGPDFStreamRef?
+        if CGPDFDictionaryGetStream(catalog, "Metadata", &stream) { out.append("XMP") }
+        if let info = doc.info {
+            for key in ["Title", "Author", "Subject", "Keywords", "Creator"] {
+                var o: CGPDFObjectRef?
+                guard CGPDFDictionaryGetObject(info, key, &o) else { continue }
+                var s: CGPDFStringRef?
+                if CGPDFDictionaryGetString(info, key, &s), let s, let text = CGPDFStringCopyTextString(s) as String?,
+                   text.trimmingCharacters(in: .whitespaces).isEmpty { continue }   // blanked in place by `apply`
+                out.append(key)
+            }
+        }
+        return out
+    }
+
     /// `stripped`: XMP, dates, producer and orphaned string objects (old keywords...). `noProducer`: only the producer.
     /// `papyrProducer`: PDFKit's own "...Quartz PDFContext" producer becomes "Papyr" (space padded, files up to 64 MB).
     static func apply(to data: Data, stripped: Bool, noProducer: Bool, papyrProducer: Bool = false) -> Data {

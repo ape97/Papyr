@@ -8,6 +8,19 @@ enum Redactor {
         page.annotations.filter(Annotate.isRedactionMark)
     }
 
+    /// A text selection touches a pending mark (its text must not reach the pasteboard).
+    static func covers(_ sel: PDFSelection) -> Bool {
+        for line in sel.selectionsByLine() {
+            for page in line.pages where covers(line.bounds(for: page), on: page) { return true }
+        }
+        return false
+    }
+
+    /// A page region (page space) touches a pending mark.
+    static func covers(_ rect: CGRect, on page: PDFPage) -> Bool {
+        marks(on: page).contains { $0.bounds.intersects(rect) }
+    }
+
     /// Pages that carry at least one mark, with their marks.
     static func pending(in doc: PDFDocument) -> [(index: Int, page: PDFPage, marks: [PDFAnnotation])] {
         (0..<doc.pageCount).compactMap { i in
