@@ -199,7 +199,8 @@ final class Workspace {
         }
     }
 
-    var pageCount: Int { file.pdf.pageCount }
+    /// Reads `pagesRevision` so views showing the count refresh after inserts, deletes and drops.
+    var pageCount: Int { _ = pagesRevision; return file.pdf.pageCount }
 
     func goTo(pageNumber n: Int) {
         guard let page = file.pdf.page(at: min(max(n, 1), file.pdf.pageCount) - 1) else { return }
