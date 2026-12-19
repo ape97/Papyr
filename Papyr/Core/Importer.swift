@@ -7,6 +7,19 @@ import ImageIO
 enum Importer {
     static let a4 = CGRect(x: 0, y: 0, width: 595, height: 842)
 
+    /// PDFKit refuses to add annotations to documents whose permissions forbid it. For an open (unlocked) document with
+    /// such owner restrictions, returns a fresh copy of its pages so all tools work; nil when nothing needs lifting.
+    static func unrestricted(_ doc: PDFDocument) -> PDFDocument? {
+        guard doc.isEncrypted, !doc.isLocked, !(doc.allowsCommenting && doc.allowsDocumentChanges) else { return nil }
+        let copy = PDFDocument()
+        for i in 0..<doc.pageCount {
+            guard let page = doc.page(at: i)?.copy() as? PDFPage else { return nil }
+            copy.insert(page, at: copy.pageCount)
+        }
+        copy.documentAttributes = doc.documentAttributes
+        return copy
+    }
+
     static func document(from data: Data, type: UTType) throws -> PDFDocument {
         if type.conforms(to: .pdf) {
             guard let doc = PDFDocument(data: data) else { throw CocoaError(.fileReadCorruptFile) }

@@ -153,6 +153,7 @@ struct ContentView: View {
     private func tryUnlock() {
         if file.pdf.unlock(withPassword: passwordTry) {
             file.unlockPassword = passwordTry   // saving re-encrypts with it
+            file.liftRestrictionsAfterUnlock()
             file.notify(pages: true); ws.pagesChanged()
         } else {
             unlockFailed = true

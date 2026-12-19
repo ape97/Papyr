@@ -13,6 +13,18 @@ enum SelfTestSecurity {
         let sizes = (0..<pageCount).map { doc.page(at: $0)?.bounds(for: .mediaBox) ?? .zero }
         check(contains(src, "ANNOTMARK-7Q") && contains(src, "/DCTDecode"), "encrypt: fixture has plaintext marker and a JPEG image")
 
+        // Owner-restricted PDFs (no password to open) must stay fully editable in Papyr
+        if let r = try? PDFEncryptor.encrypt(doc, userPassword: "", ownerPassword: "owner pass 9",
+                                             permissions: .init(printing: true, copying: false, modifying: false, annotating: false)),
+           let locked = PDFDocument(data: r), !locked.isLocked {
+            check(!locked.allowsCommenting, "restricted: fixture forbids annotating")
+            if let open = Importer.unrestricted(locked), let pg = open.page(at: 0) {
+                let mark = Annotate.redactionMark(CGRect(x: 10, y: 10, width: 40, height: 20))
+                pg.addAnnotation(mark)
+                check(open.pageCount == locked.pageCount && pg.annotations.contains { $0 === mark }, "restricted: unrestricted copy accepts annotations")
+            } else { check(false, "restricted: unrestricted copy created") }
+        } else { check(false, "restricted: fixture") }
+
         // (a)–(c)
         guard let out = try? PDFEncryptor.encrypt(doc, userPassword: user, ownerPassword: "owner pass 9",
                                                   permissions: .init(printing: true, copying: false)) else {

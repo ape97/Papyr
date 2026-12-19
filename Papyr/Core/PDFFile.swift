@@ -18,7 +18,7 @@ final class PDFFile: ReferenceFileDocument {
     }
     static var writableContentTypes: [UTType] { [.pdf] }
 
-    let pdf: PDFDocument
+    var pdf: PDFDocument
     /// Papyr keeps its own history and its own "unsaved" state: the system document stays clean, so macOS never
     /// autosaves over the original. Saving always goes through the Save sheet (overwrite / copy).
     let history = UndoManager()
@@ -43,16 +43,28 @@ final class PDFFile: ReferenceFileDocument {
         pdf = try Importer.document(from: data, type: configuration.contentType)
         if !configuration.contentType.conforms(to: .pdf) { convertedFrom = configuration.contentType }
         wasEncrypted = pdf.isEncrypted
+        if wasEncrypted, let open = Importer.unrestricted(pdf) { pdf = open; wasEncrypted = false }
         undoManager = history
     }
 
-    init(document: PDFDocument) { pdf = document; wasEncrypted = document.isEncrypted; undoManager = history }
+    /// After a password unlock: owner restrictions (no commenting/changes) would silently block every edit, so work on
+    /// an unrestricted copy of the pages. The user password is kept for re-encrypting on save.
+    func liftRestrictionsAfterUnlock() {
+        if let open = Importer.unrestricted(pdf) { pdf = open }
+    }
+
+    init(document: PDFDocument) {
+        pdf = document; wasEncrypted = document.isEncrypted
+        if wasEncrypted, let open = Importer.unrestricted(document) { pdf = open; wasEncrypted = false }
+        undoManager = history
+    }
 
     func snapshot(contentType: UTType) throws -> Data { try saveData() }
 
     /// Bytes to write. A protected source keeps its password (and the permissions it was opened with) but is
     /// upgraded to AES-256; PDFKit alone would write RC4-128.
     func saveData() throws -> Data {
+        scrubAuthor()
         if wasEncrypted {
             // PDFKit folds form filling into "document changes", so modify rights are never carried over (no escalation).
             let p: PDFEncryptor.Permissions = pdf.permissionsStatus == .owner ? .all
@@ -61,6 +73,15 @@ final class PDFFile: ReferenceFileDocument {
         }
         guard let data = pdf.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
         return data
+    }
+
+    /// PDFKit stamps new annotations with the macOS account's full name; never write that into the file.
+    private func scrubAuthor() {
+        let me = NSFullUserName()
+        guard !me.isEmpty else { return }
+        for i in 0..<pdf.pageCount {
+            for a in pdf.page(at: i)?.annotations ?? [] where a.userName == me { a.userName = nil }
+        }
     }
 
     func fileWrapper(snapshot: Data, configuration: WriteConfiguration) throws -> FileWrapper {

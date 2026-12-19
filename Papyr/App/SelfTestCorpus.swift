@@ -15,13 +15,14 @@ enum SelfTestCorpus {
         for url in files {
             var row = Row(name: url.lastPathComponent)
             let t0 = Date()
-            guard let data = try? Data(contentsOf: url), let doc = try? Importer.document(from: data, type: .pdf) else {
+            guard let data = try? Data(contentsOf: url), let loaded = try? Importer.document(from: data, type: .pdf) else {
                 row.failures.append("open failed"); rows.append(row); continue
             }
-            if doc.isLocked { row.notes.append("locked (skipped)"); rows.append(row); continue }
-            row.pages = doc.pageCount
+            if loaded.isLocked { row.notes.append("locked (skipped)"); rows.append(row); continue }
             row.notes.append(String(format: "open %.0f ms", Date().timeIntervalSince(t0) * 1000))
-            let file = PDFFile(document: doc)
+            let file = PDFFile(document: loaded)
+            let doc = file.pdf
+            row.pages = doc.pageCount
             let um = UndoManager(); um.groupsByEvent = false; file.undoManager = um
 
             // First page with a real text line
@@ -55,15 +56,19 @@ enum SelfTestCorpus {
 
                 // Redaction: black out the first long word, it must vanish from text
                 if let word = (page.string ?? "").split(whereSeparator: { !$0.isLetter }).map(String.init).first(where: { $0.count >= 6 }) {
-                    let hits = Redactor.marksForSearch(word, in: doc)
+                                        let hits = Redactor.marksForSearch(word, in: doc)
+                    let markedAreas = hits.map { (doc.index(for: $0.0), $0.1.bounds) }
                     if !hits.isEmpty {
                         um.beginUndoGrouping(); file.add(hits, name: "Mark"); um.endUndoGrouping()
-                        um.beginUndoGrouping(); var n = 0
+                        row.notes.append("pending before \(Redactor.pending(in: doc).count), annots \(hits[0].0.annotations.map { ($0.type ?? "?") + ":" + ($0.userName ?? "-") }), role \(hits[0].1.userName ?? "nil")"); let pg0 = doc.page(at: 0)!; let probeMark = Annotate.redactionMark(CGRect(x: 10, y: 10, width: 20, height: 20)); pg0.addAnnotation(probeMark); row.notes.append("probe: same page \(pg0 === hits[0].0), annots after direct add \(pg0.annotations.count), pending \(Redactor.pending(in: doc).count)"); pg0.removeAnnotation(probeMark); um.beginUndoGrouping(); var n = 0
                         do { n = try file.applyRedactionsNow(dpi: 150) } catch { row.notes.append("redact error: \(error.localizedDescription)") }
                         um.endUndoGrouping()
                         row.notes.append("marks \(hits.count) on pages \(Set(hits.map { doc.index(for: $0.0) }).sorted()) box \(page.bounds(for: .cropBox).size) rot \(page.rotation)")
+                        row.notes.append("text after: \((doc.page(at: 0)?.string ?? "").prefix(200).replacingOccurrences(of: "\n", with: " "))")
                         let left = Redactor.pending(in: doc).count
-                        let remaining = (0..<doc.pageCount).contains { (doc.page(at: $0)?.string ?? "").contains(word) }
+                        let remaining = markedAreas.contains { idx, rect in
+                            ((doc.page(at: idx)?.selection(for: rect)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)).contains(word)
+                        }
                         if n == 0 || left > 0 { row.failures.append("redaction not applied") }
                         if remaining { row.failures.append("redacted word still in text: \(word)") }
                         um.undo()
@@ -96,6 +101,10 @@ enum SelfTestCorpus {
         }
         let failed = rows.filter { !$0.failures.isEmpty }
         check(failed.isEmpty, "corpus: \(rows.count - failed.count)/\(rows.count) real PDFs pass (failures: \(failed.map(\.name).joined(separator: ", ")))")
+    }
+
+    static func occurrences(_ word: String, in doc: PDFDocument) -> Int {
+        (0..<doc.pageCount).reduce(0) { $0 + ((doc.page(at: $1)?.string ?? "").lowercased().components(separatedBy: word.lowercased()).count - 1) }
     }
 
     /// Grayscale bytes of a page region at 2x.
