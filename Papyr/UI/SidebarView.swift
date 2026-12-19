@@ -9,8 +9,8 @@ struct SidebarView: View {
     var body: some View {
         let _ = ws.pagesRevision
         List(selection: $ws.selectedPages) {
-            ForEach(ws.pages, id: \.self) { page in
-                PageRow(ws: ws, page: page)
+            ForEach(Array(ws.pages.enumerated()), id: \.element) { index, page in
+                PageRow(ws: ws, page: page, index: index)
                     .tag(ObjectIdentifier(page))
                     .listRowSeparator(.hidden)
                     .contextMenu { menu(for: page) }
@@ -43,10 +43,10 @@ struct SidebarView: View {
 private struct PageRow: View {
     let ws: Workspace
     let page: PDFPage
+    let index: Int
 
     var body: some View {
         let _ = ws.contentRevision
-        let index = ws.file.pdf.index(for: page)
         VStack(spacing: 4) {
             Image(nsImage: ThumbnailCache.image(for: page, revision: ws.contentRevision))
                 .resizable().scaledToFit()
@@ -64,7 +64,8 @@ private struct PageRow: View {
 enum ThumbnailCache {
     private static let cache = NSCache<NSString, NSImage>()
     static func image(for page: PDFPage, revision: Int) -> NSImage {
-        let key = "\(ObjectIdentifier(page).hashValue)-\(revision)-\(page.rotation)" as NSString
+        let b = page.bounds(for: .cropBox)
+        let key = "\(ObjectIdentifier(page).hashValue)-\(revision)-\(page.rotation)-\(Int(b.width))x\(Int(b.height))" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let size = PageGeometry.displaySize(page)
         let k = 170 / max(size.height, 1)

@@ -147,6 +147,31 @@ enum SelfTest {
         step { file.crop([file.pdf.page(at: 0)!], to: CGRect(x: 50, y: 50, width: 300, height: 300)) }
         check(file.pdf.page(at: 0)!.bounds(for: .cropBox).width == 300, "crop")
 
+        // Moving pages on a big document: correct order, undo, and fast (no full page-tree rebuild)
+        let bigDoc = PDFDocument()
+        for i in 0..<1500 { bigDoc.insert(Importer.blankPage(size: CGSize(width: 100 + CGFloat(i % 50), height: 100)), at: i) }
+        let bigFile = PDFFile(document: bigDoc)
+        let bum = UndoManager(); bum.groupsByEvent = false; bigFile.undoManager = bum
+        let before = (0..<1500).map { bigDoc.page(at: $0)! }
+        let movers = [before[1000], before[1001], before[7]]
+        let t0 = Date()
+        bum.beginUndoGrouping(); bigFile.move(movers, to: 3); bum.endUndoGrouping()
+        let moveTime = Date().timeIntervalSince(t0)
+        let expectFirst = [before[0], before[1], before[2], before[7], before[1000], before[1001]]
+        check((0..<6).allSatisfy { bigDoc.page(at: $0) === expectFirst[$0] } && bigDoc.pageCount == 1500, "multi-page move lands in order")
+        check(moveTime < 0.5, "moving pages in a 1500-page file is fast (\(Int(moveTime * 1000)) ms)")
+        // Same with a live view attached (layout work included)
+        let view = PDFView(frame: NSRect(x: 0, y: 0, width: 900, height: 700)); view.document = bigDoc
+        view.layoutSubtreeIfNeeded()
+        let t1 = Date()
+        bum.beginUndoGrouping(); bigFile.move([bigDoc.page(at: 500)!], to: 900); bum.endUndoGrouping()
+        view.layoutDocumentView(); view.layoutSubtreeIfNeeded()
+        let liveTime = Date().timeIntervalSince(t1)
+        check(liveTime < 0.6, "moving a page with a live view attached is fast (\(Int(liveTime * 1000)) ms)")
+        bum.undo()
+        bum.undo()
+        check((0..<1500).allSatisfy { bigDoc.page(at: $0) === before[$0] }, "undo restores the exact page order")
+
         // True redaction
         for rotated in [false, true] {
             let rf = PDFFile(document: makeSamplePDF(rotated: rotated))

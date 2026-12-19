@@ -22,10 +22,22 @@ struct PapyrApp: App {
                 Button("Recognize Text (OCR)") { ws?.recognizeText() }.disabled(ws == nil)
                 Button("Save a Copy…") { if let ws { Actions.saveCopy(ws) } }.disabled(ws == nil)
             }
+            CommandGroup(after: .newItem) {
+                LibraryCommand()
+            }
             CommandGroup(after: .appInfo) {
                 Button("Make Papyr the Default PDF App") { Actions.makeDefaultPDFApp(ws) }
             }
         }
+        Window("PDF Library", id: "library") { LibraryView() }
+            .defaultSize(width: 900, height: 640)
+    }
+}
+
+struct LibraryCommand: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Button("Show PDF Library") { openWindow(id: "library") }.keyboardShortcut("l", modifiers: [.command, .shift])
     }
 }
 

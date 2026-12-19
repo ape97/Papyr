@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var password = ""
     @State private var passwordTry = ""
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.openWindow) private var openWindow
 
     init(file: PDFFile) {
         self.file = file
@@ -46,13 +47,18 @@ struct ContentView: View {
         .focusedSceneValue(\.workspace, ws)
         .sheet(isPresented: $ws.showSignatureSheet) { SignatureSheet(ws: ws) }
         .sheet(isPresented: $ws.showPasswordSheet) { passwordSheet }
-        .onAppear { file.undoManager = undoManager; ws.refreshRedactionCount() }
+        .onAppear {
+            file.undoManager = undoManager; ws.refreshRedactionCount()
+            if ProcessInfo.processInfo.environment["PAPYR_LIBRARY"] != nil { openWindow(id: "library") }   // snapshot hook
+        }
         .onChange(of: undoManager) { _, new in file.undoManager = new }
         .navigationTitle(file.convertedFrom == nil ? "" : String(localized: "Converted – save as PDF"))
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            Button { openWindow(id: "library") } label: { Label("PDF Library", systemImage: "square.grid.2x2") }
+                .help("All PDFs on this Mac")
             Menu {
                 Button("Blank Page", systemImage: "doc") { file.insertBlank(after: ws.currentPage) }
                 Button("From File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: ws.currentPage) }

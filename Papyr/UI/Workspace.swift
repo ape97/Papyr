@@ -121,7 +121,7 @@ final class Workspace {
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
     func pagesChanged() {
-        pagesRevision += 1; contentRevision += 1
+        pagesRevision += 1
         canvas?.layoutDocumentView()
         canvas?.refresh()
         refreshRedactionCount()

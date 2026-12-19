@@ -101,25 +101,23 @@ final class PDFFile: ReferenceFileDocument {
                 undo: { positions.forEach { doc.insert($0.1, at: $0.0) } }, pages: true)
     }
 
-    /// Moves `pages` so the first one lands at `destination` (index in the document before the move).
+    /// Moves `pages` (kept in document order) so they land before the page that is at `destination` now.
+    /// Only the moved pages are touched – no rebuild of the whole page tree, so it stays fast on huge files.
     func move(_ pages: [PDFPage], to destination: Int) {
         let doc = pdf
-        let before = (0..<doc.pageCount).compactMap { doc.page(at: $0) }
-        let moving = Set(pages.map { ObjectIdentifier($0) })
-        let ordered = before.filter { moving.contains(ObjectIdentifier($0)) }
-        var rest = before.filter { !moving.contains(ObjectIdentifier($0)) }
-        let shift = before.prefix(destination).filter { moving.contains(ObjectIdentifier($0)) }.count
-        rest.insert(contentsOf: ordered, at: min(max(destination - shift, 0), rest.count))
-        reorder(to: rest, from: before, name: "Move Pages")
-    }
-
-    private func reorder(to new: [PDFPage], from old: [PDFPage], name: String) {
-        let doc = pdf
-        func apply(_ order: [PDFPage]) {
-            for i in (0..<doc.pageCount).reversed() { doc.removePage(at: i) }
-            order.enumerated().forEach { doc.insert($1, at: $0) }
-        }
-        perform(name, redo: { apply(new) }, undo: { apply(old) }, pages: true)
+        let moving = pages.map { (doc.index(for: $0), $0) }.sorted { $0.0 < $1.0 }
+        guard !moving.isEmpty else { return }
+        let shift = moving.filter { $0.0 < destination }.count
+        let target = min(max(destination - shift, 0), doc.pageCount - moving.count)
+        let originals = moving
+        if originals.enumerated().allSatisfy({ $0.element.0 == target + $0.offset }) { return }   // already there
+        perform("Move Pages", redo: {
+            originals.reversed().forEach { doc.removePage(at: doc.index(for: $0.1)) }
+            originals.enumerated().forEach { doc.insert($1.1, at: target + $0) }
+        }, undo: {
+            originals.forEach { doc.removePage(at: doc.index(for: $0.1)) }
+            originals.forEach { doc.insert($0.1, at: $0.0) }
+        }, pages: true)
     }
 
     func insert(_ pages: [PDFPage], at index: Int, name: String = "Insert Pages") {

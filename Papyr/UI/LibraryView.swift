@@ -1,0 +1,106 @@
+import SwiftUI
+import AppKit
+
+/// All PDFs of the Mac in one window: recently opened on top, then everything, sortable, with previews.
+struct LibraryView: View {
+    @State private var library = PDFLibrary.shared
+    @State private var filter = ""
+    @State private var sortOrder = [KeyPathComparator(\PDFItem.lastUsedSort, order: .reverse)]
+    @State private var selection: Set<PDFItem.ID> = []
+
+    private var shown: [PDFItem] {
+        let q = filter.trimmingCharacters(in: .whitespaces)
+        let base = q.isEmpty ? library.items : library.items.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.folder.localizedCaseInsensitiveContains(q) }
+        return base.sorted(using: sortOrder)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            let recent = library.recent()
+            if filter.isEmpty, !recent.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Recently Opened").font(.headline).padding(.horizontal, 16)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 14) { ForEach(recent) { RecentCard(item: $0) } }.padding(.horizontal, 16)
+                    }
+                }
+                .padding(.vertical, 12)
+                Divider()
+            }
+            Table(shown, selection: $selection, sortOrder: $sortOrder) {
+                TableColumn("Name", value: \.name) { item in
+                    HStack(spacing: 8) {
+                        Thumb(url: item.url, size: CGSize(width: 30, height: 40))
+                        Text(item.name).lineLimit(1)
+                    }
+                }.width(min: 180, ideal: 260)
+                TableColumn("Folder", value: \.folder) { Text($0.folder).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head) }
+                    .width(min: 160, ideal: 300)
+                TableColumn("Size", value: \.size) { Text(ByteCountFormatter.string(fromByteCount: $0.size, countStyle: .file)).monospacedDigit() }
+                    .width(70)
+                TableColumn("Modified", value: \.modified) { Text($0.modified, format: .dateTime.day().month().year()) }
+                    .width(100)
+                TableColumn("Last Opened", value: \.lastUsedSort) { item in
+                    if let d = item.lastUsed { Text(d, format: .dateTime.day().month().year()) } else { Text("–").foregroundStyle(.tertiary) }
+                }.width(100)
+            }
+            .contextMenu(forSelectionType: PDFItem.ID.self) { ids in
+                Button("Open") { open(ids) }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(ids.map { URL(fileURLWithPath: $0) }) }
+            } primaryAction: { open($0) }
+            HStack {
+                Toggle("Include system and app PDFs", isOn: $library.includeSystem).toggleStyle(.checkbox).controlSize(.small)
+                Spacer()
+                if library.isGathering { ProgressView().controlSize(.small); Text("Searching…").font(.caption).foregroundStyle(.secondary) }
+                Text("\(shown.count) PDFs").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 7)
+        }
+        .searchable(text: $filter, prompt: Text("Filter"))
+        .frame(minWidth: 760, minHeight: 480)
+        .task { library.start() }
+        .navigationTitle(Text("PDF Library"))
+    }
+
+    private func open(_ ids: Set<PDFItem.ID>) {
+        for id in ids { LibraryView.open(URL(fileURLWithPath: id)) }
+    }
+
+    static func open(_ url: URL) {
+        NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
+            if let error { NSApp.presentError(error) }
+        }
+    }
+}
+
+private struct Thumb: View {
+    let url: URL
+    let size: CGSize
+    @State private var image: NSImage?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 3).fill(.quaternary)
+            if let image { Image(nsImage: image).resizable().scaledToFit() }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .task(id: url) { image = await Thumbnails.image(for: url, size: size) }
+    }
+}
+
+private struct RecentCard: View {
+    let item: PDFItem
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Thumb(url: item.url, size: CGSize(width: 96, height: 124))
+                .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+            Text(item.name).font(.caption).lineLimit(2).multilineTextAlignment(.center).frame(width: 110)
+        }
+        .padding(8)
+        .contentShape(Rectangle())
+        .onTapGesture { LibraryView.open(item.url) }
+        .help(item.folder)
+    }
+}
