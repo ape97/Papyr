@@ -58,6 +58,7 @@ enum SelfTestMouse {
             canvas.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: p.x + d.dx, y: p.y + d.dy), flags, clicks: clicks))
         }
 
+        // Keys go straight to the view/editor: the menu and performKeyEquivalent routes are not covered here.
         func key(_ code: UInt16, _ chars: String = "", flags: NSEvent.ModifierFlags = [], to view: NSResponder? = nil) {
             let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                      windowNumber: window.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
@@ -174,7 +175,7 @@ enum SelfTestMouse {
         r.editor?.insertText("Replaced words", replacementRange: NSRange(location: NSNotFound, length: 0))
         r.gesture { r.key(36, "\r", to: r.editor) }
         check(r.editor == nil && r.boxes.count == 1 && r.boxes[0].contents == "Replaced words" && r.covers.count == 1, "mouse2: typing replaces the text and Return commits")
-        check(r.ink(in: lineRect) < inkBefore * 3 / 4 || r.ink(in: lineRect) != inkBefore, "mouse2: page shows the new text")
+        check(r.ink(in: lineRect) != inkBefore, "mouse2: page shows the new text (ink differs from the original line)")
         r.undo()
         check(r.annotations.isEmpty && r.ink(in: lineRect) == inkBefore, "mouse2: undo restores the original line")
         r.redo()
