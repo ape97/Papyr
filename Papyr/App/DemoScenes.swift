@@ -4,10 +4,11 @@ import PDFKit
 /// Scripted demo scenes and stills. Every step calls the same code a click in the app would call.
 @MainActor
 enum DemoScenes {
-    static let size = CGSize(width: Double(Demo.env["PAPYR_DEMO_WIDTH"] ?? "") ?? 1100, height: 760)
+    /// Fits the composed 1280 x 800 pt desktop (scripts/compose.swift) with room for menu bar and caption.
+    static let size = CGSize(width: Double(Demo.env["PAPYR_DEMO_WIDTH"] ?? "") ?? 1160, height: 680)
     struct Timeout: Error { let what: String }
 
-    static let all = ["open-scroll", "edit-text", "auto-ocr", "pages", "sign", "redact-save", "library", "compose", "protect"]
+    static let all = ["open-scroll", "edit-text", "move-area", "auto-ocr", "pages", "sign", "redact-save", "library", "compose", "protect"]
 
     static func run(_ name: String) async throws {
         _ = try await wait("welcome window") { welcome }
@@ -16,6 +17,7 @@ enum DemoScenes {
         case "stills": try await stills()
         case "open-scroll": try await openScroll()
         case "edit-text": try await editText()
+        case "move-area": try await moveArea()
         case "auto-ocr": try await autoOCR()
         case "pages": try await pagesScene()
         case "sign": try await sign()
@@ -87,8 +89,9 @@ enum DemoScenes {
     static func dockButton(_ ws: Workspace, _ tool: Tool) -> CGPoint {
         let c = ws.canvas!
         let r = c.convert(c.bounds, to: nil)
-        let i = CGFloat(Tool.allCases.firstIndex(of: tool)!)
-        return CGPoint(x: r.midX - 195 + 24 + 38 * i, y: c.window!.frame.height - r.minY - 38)
+        let n = CGFloat(Tool.allCases.count), i = CGFloat(Tool.allCases.firstIndex(of: tool)!)
+        // 38 pt buttons, 2 pt spacing, 5 pt padding
+        return CGPoint(x: r.midX - (40 * n + 8) / 2 + 24 + 40 * i, y: c.window!.frame.height - r.minY - 38)
     }
 
     static func mouse(_ ws: Workspace, _ type: NSEvent.EventType, page: Int, _ p: CGPoint, clicks: Int = 1) {
@@ -213,7 +216,7 @@ enum DemoScenes {
         await rec.record(0.3)
         let tv = w.firstResponder as? NSTextView
         tv?.selectAll(nil)
-        await rec.frame(0.4)
+        await rec.glide(to: point(ws, page: 0, CGPoint(x: line.x + 40, y: line.y - 40)), 0.4)   // pointer off the line being typed
         await type("Dear Globex Team,", into: tv, rec)
         await rec.hold(0.6)
         ws.canvas?.commitEditor()
@@ -221,6 +224,25 @@ enum DemoScenes {
         rec.say("Drag any line to move it")
         await drag(ws, rec, page: 0, from: CGPoint(x: 80, y: 343), to: CGPoint(x: 330, y: 343), 1.0)
         await rec.hold(1.6)
+        try rec.finish()
+    }
+
+    static func moveArea() async throws {
+        let (w, ws) = try await openDoc("report")
+        let rec = recorder("move-area", w)
+        ws.canvas?.scaleFactor = 1.0                                   // both paragraphs, the gap and the bar chart in view
+        ws.canvas?.go(to: PDFDestination(page: ws.file.pdf.page(at: 1)!, at: CGPoint(x: 0, y: 728)))
+        await DemoRecorder.settle(0.3)
+        rec.say("Move Area: drag a box around text or a picture")
+        await rec.hold(0.8)
+        await pick(ws, rec, .region)
+        await drag(ws, rec, page: 1, from: CGPoint(x: 62, y: 449), to: CGPoint(x: 504, y: 290), 0.9)
+        rec.say("Drag it where it belongs")
+        await drag(ws, rec, page: 1, from: CGPoint(x: 283, y: 370), to: CGPoint(x: 283, y: 510), 1.0)
+        let spot = CGPoint(x: 565, y: 560)                            // a click on the empty margin clears the selection
+        await rec.glide(to: point(ws, page: 1, spot), 0.5)
+        mouse(ws, .leftMouseDown, page: 1, spot); mouse(ws, .leftMouseUp, page: 1, spot); rec.click()
+        await rec.record(0.2); await rec.hold(1.0)
         try rec.finish()
     }
 
@@ -297,7 +319,9 @@ enum DemoScenes {
         let d = CGPoint(x: 400, y: 285)
         await rec.glide(to: point(ws, page: 0, d), 0.8)
         mouse(ws, .leftMouseDown, page: 0, d); rec.click()
-        await rec.record(0.3); await rec.hold(1.6)
+        await rec.record(0.3)
+        await rec.glide(to: point(ws, page: 0, CGPoint(x: d.x + 30, y: d.y - 45)), 0.4)   // uncover the placed date
+        await rec.hold(1.6)
         try rec.finish()
     }
 
@@ -413,6 +437,7 @@ enum DemoScenes {
     static func stills() async throws {
         let dir = Demo.out
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? JSONSerialization.data(withJSONObject: DemoRecorder.menuTitles).write(to: dir.appendingPathComponent("menus.json"))
         func shot(_ w: NSWindow, _ name: String) async { print("demo: still \(name)"); await DemoRecorder(dir: dir.appendingPathComponent(".tmp"), window: w).still(dir.appendingPathComponent(name + ".png")) }
 
         if let wel = welcome { wel.orderFrontRegardless(); await DemoRecorder.settle(0.5); await shot(wel, "welcome"); wel.orderOut(nil) }
@@ -422,12 +447,15 @@ enum DemoScenes {
         await shot(w, "document")
         ws.searchText = ""; ws.runSearch()
 
+        ws.canvas?.go(to: PDFDestination(page: ws.file.pdf.page(at: 0)!, at: CGPoint(x: 0, y: 700)))   // the edit bar then floats over blank page
+        await DemoRecorder.settle(0.3)
         ws.tool = .text
         mouse(ws, .leftMouseDown, page: 0, CGPoint(x: 100, y: 631), clicks: 2)
         await DemoRecorder.settle(0.3)
         await shot(w, "edit-text")
         ws.canvas?.commitEditor()
         ws.tool = .browse
+        ws.goTo(ws.file.pdf.page(at: 0)!)
 
         ws.showPasswordSheet = true
         await DemoRecorder.settle(0.8)

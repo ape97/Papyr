@@ -103,7 +103,9 @@ extension NSDocumentController {
 
 // MARK: - Recorder
 
-/// Captures our own windows (never other apps) and composes pointer and caption into numbered frames plus frames.json.
+/// Captures our own windows (never other apps) into numbered PNGs and writes frames.json: per frame the raw window image
+/// (transparent rounded corners, no shadow), pointer position and click state in window points, and the caption.
+/// scripts/compose.swift places them on a desktop with menu bar, shadow, pointer and caption pill.
 @MainActor
 final class DemoRecorder {
     let dir: URL
@@ -111,12 +113,11 @@ final class DemoRecorder {
     var cursor: CGPoint?
     var caption: String?
     private var pulse = 0
-    private var raw: CGImage?
+    private var rawName: String?
     private var frames: [[String: Any]] = []
     private var count = 0
     let scale: CGFloat = 2
     static let fps = 15.0
-    static let strip: CGFloat = 46
     private static let clear = CGColor(gray: 0, alpha: 0)
 
     init(dir: URL, window: NSWindow) {
@@ -124,6 +125,9 @@ final class DemoRecorder {
         try? FileManager.default.removeItem(at: dir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
+
+    /// Titles of the app's real menus (without the app menu), for the composed menu bar.
+    static var menuTitles: [String] { (NSApp.mainMenu?.items ?? []).dropFirst().filter { !$0.isHidden }.map(\.title) }
 
     /// Our visible windows that overlap the recorded one (the window itself, sheets, popovers).
     private func grab() async -> CGImage? {
@@ -142,7 +146,7 @@ final class DemoRecorder {
         cfg.showsCursor = false
         cfg.backgroundColor = Self.clear
         cfg.captureResolution = .best
-        return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        do { return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) } catch { print("demo: capture failed \(error)"); return nil }
     }
 
     /// Global top-left coordinates (ScreenCaptureKit) of an AppKit frame.
@@ -155,18 +159,23 @@ final class DemoRecorder {
 
     /// One frame shown for `duration` seconds; `fresh: false` reuses the last capture (pointer-only changes).
     func frame(_ duration: Double = 1.0 / 15, fresh: Bool = true) async {
-        if fresh || raw == nil { if let img = await grab() { raw = img } }
-        guard let raw else { return }
-        let img = compose(raw)
-        count += 1
-        let name = String(format: "%04d.png", count)
-        let rep = NSBitmapImageRep(cgImage: img)
-        try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name))
-        frames.append(["file": name, "duration": duration])
+        if fresh || rawName == nil, let img = await grab() {
+            count += 1
+            let name = String(format: "w%04d.png", count)
+            try? NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name))
+            rawName = name
+        }
+        guard let rawName else { return }
+        var f: [String: Any] = ["file": rawName, "duration": duration, "pulse": pulse, "caption": caption ?? ""]
+        if let c = cursor { f["cursor"] = [Double(c.x), Double(c.y)] }
+        f["buttons"] = Self.buttons(window)
+        frames.append(f)
         if pulse > 0 { pulse -= 1 }
     }
 
+    /// A held result: the click ripple is over by then.
     func hold(_ seconds: Double) async {
+        pulse = 0
         await Self.settle()
         await frame(seconds)
     }
@@ -186,10 +195,20 @@ final class DemoRecorder {
         let from = cursor ?? CGPoint(x: window.frame.width * 0.6, y: window.frame.height * 0.7)
         let n = max(Int(seconds * Self.fps), 2)
         for i in 1...n {
-            let t = Double(i) / Double(n), e = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
+            let t = Double(i) / Double(n), e = t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
             cursor = CGPoint(x: from.x + (p.x - from.x) * e, y: from.y + (p.y - from.y) * e)
             during?(e)
             await frame(fresh: during != nil)
+        }
+    }
+
+    /// Close, minimize and zoom button rects in window points (top-left origin): the demo app never becomes active,
+    /// so the composer paints them in their active colours.
+    static func buttons(_ w: NSWindow) -> [[Double]] {
+        [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { type in
+            guard let b = w.standardWindowButton(type), !b.isHidden, b.window === w else { return nil }
+            let r = b.convert(b.bounds, to: nil)
+            return [Double(r.minX), Double(w.frame.height - r.maxY), Double(r.width), Double(r.height)]
         }
     }
 
@@ -198,50 +217,16 @@ final class DemoRecorder {
     func say(_ text: String?) { caption = text }
 
     func finish() throws {
-        if let last = frames.last { frames.append(last) }   // concat demuxer ignores the last duration
-        let data = try JSONSerialization.data(withJSONObject: ["fps": Self.fps, "frames": frames], options: .prettyPrinted)
+        let data = try JSONSerialization.data(withJSONObject: ["fps": Self.fps, "scale": Double(scale), "dark": Demo.dark,
+                                                               "menus": Self.menuTitles, "frames": frames], options: .prettyPrinted)
         try data.write(to: dir.appendingPathComponent("frames.json"))
     }
 
-    /// Window image on a plain background, caption strip below, pointer on top.
-    private func compose(_ raw: CGImage) -> CGImage {
-        let s = scale, w = CGFloat(raw.width), h = CGFloat(raw.height), stripH = Self.strip * s
-        let ctx = CGContext(data: nil, width: Int(w), height: Int(h + stripH), bitsPerComponent: 8, bytesPerRow: 0,
-                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        let bg = Demo.dark ? CGColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1) : CGColor(srgbRed: 0.93, green: 0.93, blue: 0.95, alpha: 1)
-        ctx.setFillColor(bg); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h + stripH))
-        ctx.draw(raw, in: CGRect(x: 0, y: stripH, width: w, height: h))
-        if let caption, !caption.isEmpty {
-            let f = NSFont.systemFont(ofSize: 17 * s, weight: .medium)
-            let color = Demo.dark ? NSColor.white : NSColor(white: 0.12, alpha: 1)
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: caption, attributes: [.font: f, .foregroundColor: color]))
-            let width = CTLineGetTypographicBounds(line, nil, nil, nil)
-            ctx.textPosition = CGPoint(x: (w - width) / 2, y: stripH / 2 - 6 * s)
-            CTLineDraw(line, ctx)
-        }
-        if let c = cursor {
-            let p = CGPoint(x: c.x * s, y: stripH + h - c.y * s)
-            if pulse > 0 {
-                let r = (24 - CGFloat(pulse) * 3) * s
-                ctx.setFillColor(CGColor(srgbRed: 0.2, green: 0.5, blue: 1, alpha: 0.12 + 0.05 * CGFloat(pulse)))
-                ctx.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
-            }
-            let pts: [CGPoint] = [(0, 0), (0, 17), (4.2, 13.2), (7, 19.6), (9.6, 18.5), (6.9, 12.2), (12.4, 12.2)].map { CGPoint(x: $0.0, y: $0.1) }
-            let path = CGMutablePath()
-            path.addLines(between: pts.map { CGPoint(x: p.x + $0.x * s * 1.15, y: p.y - $0.y * s * 1.15) })
-            path.closeSubpath()
-            ctx.setShadow(offset: CGSize(width: 0, height: -1 * s), blur: 3 * s, color: CGColor(gray: 0, alpha: 0.35))
-            ctx.setFillColor(.black); ctx.addPath(path); ctx.fillPath()
-            ctx.setShadow(offset: .zero, blur: 0)
-            ctx.setStrokeColor(.white); ctx.setLineWidth(1.4 * s); ctx.setLineJoin(.round); ctx.addPath(path); ctx.strokePath()
-        }
-        return ctx.makeImage()!
-    }
-
-    /// Still image of the window alone (transparent corners), for screenshots.
+    /// Still image of the window alone (transparent corners); the composer adds desktop and shadow.
     func still(_ url: URL) async {
         await Self.settle(0.3)
         guard let img = await grab() else { print("demo: no capture for \(url.lastPathComponent)"); return }
         try? NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?.write(to: url)
+        try? JSONSerialization.data(withJSONObject: Self.buttons(window)).write(to: url.deletingPathExtension().appendingPathExtension("json"))
     }
 }
