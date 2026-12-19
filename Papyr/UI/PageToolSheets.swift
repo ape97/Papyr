@@ -668,21 +668,7 @@ struct SplitSheet: View {
 
     private func apply() {
         guard let m = try? splitMode(), let dir = OutputFolder.choose(prompt: String(localized: "Save Here")) else { return }
-        st.error = nil; st.working = true
-        Task {
-            defer { st.working = false }
-            try? await Task.sleep(for: .milliseconds(30))   // let the spinner show before the export runs
-            do {
-                let files = try ws.file.exportSplit(m, baseName: base)
-                let job = Unchecked(value: files)
-                try await PageToolRunner.background {
-                    for f in job.value { try f.data.write(to: OutputFolder.free(f.name, ext: "pdf", in: dir), options: .withoutOverwriting) }
-                }
-                st.doneFolder = dir
-                st.doneText = String(localized: "Saved \(plural(files.count, "file")).")
-                if let note = ShareActions.liftedNotice(ws.file) { ws.show(note) }
-            } catch { st.error = ToolSheetState.explain(error) }
-        }
+        Task { await st.saveSplit(ws, m, base: base, into: dir) }
     }
 }
 
@@ -704,28 +690,6 @@ struct ExtractImagesSheet: View {
         let pages: [Int]?
         do { pages = try st.pages(ws) } catch { st.error = ToolSheetState.explain(error); return }
         guard let dir = OutputFolder.choose(prompt: String(localized: "Save Here")) else { return }
-        st.error = nil; st.working = true
-        Task {
-            defer { st.working = false }
-            try? await Task.sleep(for: .milliseconds(30))
-            do {
-                let r = try ws.file.extractImages(pages: pages)
-                guard !r.images.isEmpty else {
-                    st.error = r.skipped > 0 ? String(localized: "These pages hold \(plural(r.skipped, "picture")) in a format Papyr cannot save.")
-                                             : String(localized: "These pages hold no pictures.")
-                    return
-                }
-                let job = Unchecked(value: r.images)
-                try await PageToolRunner.background {
-                    for img in job.value {
-                        let url = URL(fileURLWithPath: img.fileName)
-                        try img.data.write(to: OutputFolder.free(url.deletingPathExtension().lastPathComponent, ext: url.pathExtension, in: dir),
-                                           options: .withoutOverwriting)
-                    }
-                }
-                st.doneFolder = dir
-                st.doneText = String(localized: "Saved \(plural(r.images.count, "picture"))") + (r.skipped > 0 ? String(localized: ", \(r.skipped) skipped.") : ".")
-            } catch { st.error = ToolSheetState.explain(error) }
-        }
+        Task { await st.saveImages(ws, pages: pages, into: dir) }
     }
 }

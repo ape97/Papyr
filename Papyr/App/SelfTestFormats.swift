@@ -94,6 +94,28 @@ enum SelfTestFormats {
         registration(check)
     }
 
+    // MARK: iCloud placeholder
+
+    /// A real placeholder needs an iCloud container, so the download is simulated: `start` writes the file, status flips to
+    /// current after two polls. Then the downloaded file opens through `Importer` like any local one (text + page count).
+    static func cloud(_ check: (Bool, String) -> Void) async {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("papyr-cloud-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        guard let pdf = SelfTest.makeSamplePDF().dataRepresentation() else { check(false, "formats: iCloud placeholder sample"); return }
+        let url = dir.appendingPathComponent("evicted.pdf")
+        final class Polls: @unchecked Sendable { var n = 0 }
+        let polls = Polls()
+        let got = try? await CloudFile.materialize(url, timeout: 5, interval: 0.01,
+            status: { _ in polls.n += 1; return polls.n > 2 ? .current : .notDownloaded },
+            start: { try pdf.write(to: $0) })
+        let doc = got.flatMap { try? Importer.document(at: $0) }
+        check(doc?.pageCount ?? 0 >= 1 && (doc?.string ?? "").contains("SECRET123"), "formats: iCloud placeholder downloads (simulated), then opens (\(doc?.pageCount ?? 0) page(s))")
+        let local = dir.appendingPathComponent("local.pdf")
+        try? pdf.write(to: local)
+        check(!CloudFile.needsDownload(local), "formats: a local file is never treated as a placeholder")
+    }
+
     // MARK: Details
 
     private static func csvDetails(_ check: (Bool, String) -> Void, dir: URL) {

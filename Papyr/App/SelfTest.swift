@@ -255,8 +255,10 @@ enum SelfTest {
         SelfTestTools.run(check)
         SelfTestTools2.run(check)
         await SelfTestToolsUI.run(check)
+        await SelfTestToolsLive.run(check)
         await SelfTestSharp.run(check)
         SelfTestFormats.run(check)
+        await SelfTestFormats.cloud(check)
         await SelfTestOCR.run(check)
 
         if let dir = ProcessInfo.processInfo.environment["PAPYR_CORPUS"] {

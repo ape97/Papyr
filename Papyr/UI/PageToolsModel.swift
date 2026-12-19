@@ -236,3 +236,49 @@ enum OutputFolder {
         return url
     }
 }
+
+// MARK: Saving to a folder (Split PDF, Extract Images)
+
+extension ToolSheetState {
+    /// Writes the split parts as new PDF files in `dir` (never overwriting), then shows the result in the sheet.
+    func saveSplit(_ ws: Workspace, _ mode: PageTools.SplitMode, base: String, into dir: URL) async {
+        error = nil; working = true
+        defer { working = false }
+        try? await Task.sleep(for: .milliseconds(30))   // let the spinner show before the export runs
+        do {
+            let files = try ws.file.exportSplit(mode, baseName: base)
+            let job = Unchecked(value: files)
+            try await PageToolRunner.background {
+                for f in job.value { try f.data.write(to: OutputFolder.free(f.name, ext: "pdf", in: dir), options: .withoutOverwriting) }
+            }
+            doneFolder = dir
+            doneText = String(localized: "Saved \(plural(files.count, "file")).")
+            if let note = ShareActions.liftedNotice(ws.file) { ws.show(note) }
+        } catch { self.error = Self.explain(error) }
+    }
+
+    /// Writes the pictures of `pages` (nil = all) as JPEG/PNG files in `dir` (never overwriting).
+    func saveImages(_ ws: Workspace, pages: [Int]?, into dir: URL) async {
+        error = nil; working = true
+        defer { working = false }
+        try? await Task.sleep(for: .milliseconds(30))
+        do {
+            let r = try ws.file.extractImages(pages: pages)
+            guard !r.images.isEmpty else {
+                error = r.skipped > 0 ? String(localized: "These pages hold \(plural(r.skipped, "picture")) in a format Papyr cannot save.")
+                                      : String(localized: "These pages hold no pictures.")
+                return
+            }
+            let job = Unchecked(value: r.images)
+            try await PageToolRunner.background {
+                for img in job.value {
+                    let url = URL(fileURLWithPath: img.fileName)
+                    try img.data.write(to: OutputFolder.free(url.deletingPathExtension().lastPathComponent, ext: url.pathExtension, in: dir),
+                                       options: .withoutOverwriting)
+                }
+            }
+            doneFolder = dir
+            doneText = String(localized: "Saved \(plural(r.images.count, "picture"))") + (r.skipped > 0 ? String(localized: ", \(r.skipped) skipped.") : ".")
+        } catch { self.error = Self.explain(error) }
+    }
+}
