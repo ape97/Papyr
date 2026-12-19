@@ -22,6 +22,9 @@ struct SidebarView: View {
                 .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 10).padding(.vertical, 6)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !(ws.sidebarMode == .outline && hasOutline) { PageDragPill(ws: ws) }
+        }
         .onDrop(of: DropHandler.types, isTargeted: nil) { providers in
             DropHandler.handle(ws, providers: providers, at: nil, imagesAsPages: true)
         }

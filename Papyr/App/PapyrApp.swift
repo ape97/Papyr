@@ -117,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { DragOut.cleanup() }
         if ProcessInfo.processInfo.environment["PAPYR_SELFTEST"] != nil { SelfTest.run() }
         MainActor.assumeIsolated { Demo.start() }
         // Once a document window shows up the start screen has done its job.

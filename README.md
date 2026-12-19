@@ -55,6 +55,7 @@ Swift and SwiftUI on PDFKit, Vision and Core Graphics. No web view, no account, 
 - Forms: fill text fields, checkboxes, radio buttons and pop-ups with any tool.
 - Signatures: draw, type or import once, place with a click; the Date button writes today's date in the page's font.
 - Pages: reorder by drag, rotate, delete, duplicate, insert blank pages or pages from other files, extract, crop.
+- Drag out: drag selected pages from the sidebar's "Drag pages out" pill, a library or recent file, or the title-bar icon into Finder, Mail or any app; no menu, no save dialog. Pages arrive as a new PDF (marks burned in, metadata scrubbed), files as untouched copies.
 - Undo and redo for every step. Edits are never autosaved over your file.
 
 **Saving and sharing**

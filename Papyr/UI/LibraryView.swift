@@ -85,7 +85,7 @@ struct LibraryView: View {
                 .padding(.vertical, 12)
                 Divider()
             }
-            Table(derived.shown, selection: $selection, sortOrder: $sortOrder) {
+            Table(of: PDFItem.self, selection: $selection, sortOrder: $sortOrder) {
                 TableColumn("Name", value: \.name) { item in
                     HStack(spacing: 8) {
                         Thumb(url: item.url, size: CGSize(width: 30, height: 40))
@@ -103,6 +103,10 @@ struct LibraryView: View {
                 TableColumn("Last Opened", value: \.lastUsedSort) { item in
                     if let d = item.lastUsed { Text(d, format: .dateTime.day().month().year()) } else { Text("–").foregroundStyle(.tertiary) }
                 }.width(100)
+            } rows: {
+                ForEach(derived.shown) { item in
+                    TableRow(item).itemProvider { DragOut.providerForFile(item.url) }
+                }
             }
             .contextMenu(forSelectionType: PDFItem.ID.self) { ids in
                 Button("Open") { open(ids) }
@@ -157,6 +161,7 @@ private struct RecentCard: View {
         .padding(8)
         .contentShape(Rectangle())
         .onTapGesture { LibraryView.open(item.url) }
+        .onDrag { DragOut.providerForFile(item.url) }
         .help(item.folder)
     }
 }

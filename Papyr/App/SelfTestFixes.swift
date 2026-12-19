@@ -1,6 +1,7 @@
 import AppKit
 import PDFKit
 import Darwin
+import UniformTypeIdentifiers
 
 /// Regression checks for the review fixes: redaction in every export path, links after page swaps, protected
 /// sources (permissions, outline, forms, shares), locked inserts, offline HTML, EPUB symlinks.
@@ -28,6 +29,48 @@ enum SelfTestFixes {
         metaLeftovers(check)
         liftedNotice(check)
         reviewFix3(check)
+        dragOut(check)
+    }
+
+    // MARK: Drag out
+
+    private static func dragOut(_ check: (Bool, String) -> Void) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PapyrDragTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = PDFFile(document: textDoc(pages: 5, xmp: true))
+        f.sourceURL = URL(fileURLWithPath: "/tmp/Report.pdf")
+        let p = (0..<5).map { f.pdf.page(at: $0)! }
+        f.add(Redactor.marksForSearch("SECRETWORD", in: f.pdf).filter { $0.0 === p[2] }, name: "Mark")
+        f.stripMetadata()
+        let me = NSFullUserName()
+        guard let url = try? DragOut.fileForPages(file: f, pages: [p[3], p[2]], root: root),
+              let bytes = try? Data(contentsOf: url), let out = PDFDocument(data: bytes) else { check(false, "drag: pages file built"); return }
+        check(url.lastPathComponent == "Report – pages 3-4.pdf" && url.path.hasPrefix(root.path), "drag: file named after document and pages, in its own folder")
+        let t = (0..<out.pageCount).map { out.page(at: $0)?.string ?? "" }
+        check(out.pageCount == 2 && t[0].contains("Page 3") && t[1].contains("Page 4"), "drag: exactly the selected pages in document order")
+        check(Redactor.pending(in: out).isEmpty && !t[0].contains("SECRETWORD"), "drag: pending redaction burned in")
+        check(!has(bytes, "<x:xmpmeta") && (me.isEmpty || !has(bytes, me)), "drag: no XMP, no account name")
+        check(DragOut.providerForPages(file: f, pages: [p[0]]).hasItemConformingToTypeIdentifier("com.adobe.pdf"), "drag: provider offers PDF")
+        let old = root.appendingPathComponent("old"), fresh = root.appendingPathComponent("fresh")
+        for d in [old, fresh] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: old.path)
+        DragOut.cleanup(root: root, olderThan: 600)
+        check(!FileManager.default.fileExists(atPath: old.path) && FileManager.default.fileExists(atPath: fresh.path), "drag: cleanup removes only old folders")
+        let orig = root.appendingPathComponent("Orig.pdf")
+        try? f.pdf.dataRepresentation()?.write(to: orig)
+        let before = (try? Data(contentsOf: orig), (try? orig.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate)
+        let lib = DragOut.providerForFile(orig)
+        let sem = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var got: URL?
+        _ = lib.loadFileRepresentation(forTypeIdentifier: UTType.pdf.identifier) { u, _ in
+            if let u { let c = FileManager.default.temporaryDirectory.appendingPathComponent("drag-\(UUID().uuidString).pdf"); try? FileManager.default.copyItem(at: u, to: c); got = c }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 5)
+        let same = got.flatMap { try? Data(contentsOf: $0) } == before.0
+        if let g = got { try? FileManager.default.removeItem(at: g) }
+        let after = (try? Data(contentsOf: orig), (try? orig.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate)
+        check(same && after.0 == before.0 && after.1 == before.1, "drag: library provider delivers the original bytes, file untouched")
     }
 
     // MARK: 1 Extract and page images carry burned-in redactions

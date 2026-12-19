@@ -112,6 +112,7 @@ struct WelcomeView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onDrag { DragOut.providerForFile(url) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
