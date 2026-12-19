@@ -133,7 +133,7 @@ struct ComposerView: View {
 
     var body: some View {
         ZStack {
-            Color(white: 0.86)
+            Color(nsColor: .underPageBackgroundColor)
             ComposerEditor(model: model)
                 .frame(minWidth: 595, idealWidth: 595, maxWidth: 760)
                 .background(Color.white)

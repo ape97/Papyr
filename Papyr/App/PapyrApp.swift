@@ -33,6 +33,7 @@ struct PapyrApp: App {
                 Button("Insert Pages…") { if let ws { Actions.insertFile(ws, after: ws.currentPage) } }.disabled(ws == nil)
                 Button("Recognize Text") { ws?.recognizeText() }.disabled(ws == nil)
                 Button("Save a Copy…") { if let ws { Actions.saveCopy(ws) } }.disabled(ws == nil)
+                Button("Document Info…") { ws?.showMetadataSheet = true }.keyboardShortcut("i", modifiers: .command).disabled(ws == nil)
             }
             CommandGroup(before: .toolbar) {
                 Button("Zoom In") { ws?.canvas?.zoomIn(nil) }.keyboardShortcut("+", modifiers: .command).disabled(ws == nil)

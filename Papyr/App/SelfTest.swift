@@ -248,6 +248,7 @@ enum SelfTest {
         SelfTestUX.run(check)
         SelfTestSecurity.run(check)
         SelfTestText.run(check)
+        SelfTestMeta.run(check)
         SelfTestFormats.run(check)
         await SelfTestOCR.run(check)
 

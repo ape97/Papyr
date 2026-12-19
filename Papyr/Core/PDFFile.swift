@@ -29,6 +29,9 @@ final class PDFFile: ReferenceFileDocument {
     private(set) var wasEncrypted = false
     /// Password the protected source was unlocked with. Memory only – never logged or persisted.
     var unlockPassword: String?
+    /// Metadata state (see Metadata.swift): leftovers (XMP...) are blanked on save after "Remove All Metadata"; the producer default is skipped.
+    var metaStripped = false
+    var metaKeepProducer = false
 
     init() { pdf = Importer.blankDocument(); undoManager = history }
 
@@ -58,14 +61,19 @@ final class PDFFile: ReferenceFileDocument {
     /// upgraded to AES-256; PDFKit alone would write RC4-128.
     func saveData() throws -> Data {
         scrubAuthor()
+        applyDefaultProducer()
         if wasEncrypted {
+            // Re-read a scrubbed copy (XMP, leftovers) when it is readable; a still-locked copy cannot be.
+            var source = pdf
+            if metaStripped, let raw = pdf.dataRepresentation(options: [PDFDocumentWriteOption.userPasswordOption: ""]),
+               let clean = PDFDocument(data: scrubbed(raw)), !clean.isLocked, !clean.isEncrypted { source = clean }
             // PDFKit folds form filling into "document changes", so modify rights are never carried over (no escalation).
             let p: PDFEncryptor.Permissions = pdf.permissionsStatus == .owner ? .all
                 : .init(printing: pdf.allowsPrinting, copying: pdf.allowsCopying, modifying: false, annotating: pdf.allowsCommenting)
-            return try PDFEncryptor.encrypt(pdf, userPassword: unlockPassword ?? "", ownerPassword: nil, permissions: p)
+            return try PDFEncryptor.encrypt(source, userPassword: unlockPassword ?? "", ownerPassword: nil, permissions: p)
         }
         guard let data = pdf.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
-        return data
+        return scrubbed(data)
     }
 
     /// PDFKit stamps new annotations with the macOS account's full name; never write that into the file.

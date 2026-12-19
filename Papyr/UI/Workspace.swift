@@ -118,6 +118,7 @@ final class Workspace {
     var toast: String?
     var showSignatureSheet = false
     var showPasswordSheet = false
+    var showMetadataSheet = false
     var showAreYouSure = false
     var showSaveSheet = false
     var closeAfterSave = false

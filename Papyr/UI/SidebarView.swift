@@ -55,6 +55,7 @@ struct SidebarView: View {
         Button("Insert Pages from File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: ws.file.pdf.index(for: page)) }
         Button("Duplicate", systemImage: "plus.square.on.square") { ws.file.duplicate(targets) }
         Button("Extract to New PDF…", systemImage: "square.and.arrow.up") { Actions.extract(ws, pages: targets) }
+        Button("Document Info…", systemImage: "info.circle") { ws.showMetadataSheet = true }
         Divider()
         Button("Delete", systemImage: "trash", role: .destructive) { ws.file.delete(targets) }
     }

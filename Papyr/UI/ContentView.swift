@@ -53,6 +53,7 @@ struct ContentView: View {
         .sheet(isPresented: $ws.showSignatureSheet) { SignatureSheet(ws: ws) }
         .sheet(isPresented: $ws.showGoToPage) { GoToPageSheet(ws: ws) }
         .sheet(isPresented: $ws.showPasswordSheet) { ProtectSheet(ws: ws) }
+        .sheet(isPresented: $ws.showMetadataSheet) { MetadataSheet(ws: ws) }
         .background(WindowGuard(ws: ws))
         .sheet(isPresented: $ws.showSaveSheet) { SaveSheet(ws: ws) }
         .onAppear {
@@ -106,6 +107,7 @@ struct ContentView: View {
                 Divider()
                 Button("Save a Copy…", systemImage: "doc.badge.arrow.up") { Actions.saveCopy(ws) }
                 Button("Save with Password…", systemImage: "lock") { ws.showPasswordSheet = true }
+                Button("Document Info…", systemImage: "info.circle") { ws.showMetadataSheet = true }
                 Button("Save Reduced Copy…", systemImage: "arrow.down.right.and.arrow.up.left") { ShareActions.saveReducedCopy(ws) }
                 Button("Export Pages as Images…", systemImage: "photo.on.rectangle") { Actions.exportImages(ws, pages: ws.pages) }
                 Button("Print…", systemImage: "printer") { Actions.print(ws) }
