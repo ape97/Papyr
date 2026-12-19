@@ -136,11 +136,11 @@ enum Actions {
         }
     }
 
-    /// Prints the burned-in copy (pending marks black, text beneath gone), never the open document; "Save as PDF" in
-    /// the print panel would otherwise write the covered text. The copy is released when the operation ends.
     /// The document that gets printed: burned-in and scrubbed; throws when a mark cannot be burned in.
     static func printCopy(of file: PDFFile) throws -> PDFDocument { try file.detachedCopy().pdf }
 
+    /// Prints the burned-in copy (pending marks black, text beneath gone), never the open document; "Save as PDF" in
+    /// the print panel would otherwise write the covered text. The copy is released when the operation ends.
     static func print(_ ws: Workspace) {
         do {
             let copy = try printCopy(of: ws.file)
