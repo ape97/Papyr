@@ -1,7 +1,10 @@
 import CoreGraphics
 import Foundation
 import AppKit
-// drive <cmd> ...: win | click x y [clicks] | drag x1 y1 x2 y2 [opt] | key code [flags]  (screen points, events go to the Papyr process only)
+// MANUAL use only (never from check.sh): posts REAL system input events (HID tap). Papyr must be frontmost and
+// unobscured; the pointer moves for the duration of a command and is restored afterwards.
+// drive <cmd> ...: win | click x y [clicks] | drag x1 y1 x2 y2 [opt] | key code [cmd]  (window-relative points;
+// the keyboard is layout-dependent: Z is keycode 6 on US, 16 on German QWERTZ)
 func papyr() -> (pid: pid_t, win: [String: Any])? {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
     for w in list where (w[kCGWindowOwnerName as String] as? String) == "Papyr" && (w[kCGWindowLayer as String] as? Int) == 0 {
@@ -9,6 +12,7 @@ func papyr() -> (pid: pid_t, win: [String: Any])? {
     }
     return nil
 }
+guard CommandLine.arguments.count > 1 else { print("usage: drive win|click|drag|key ..."); exit(2) }
 guard let (pid, win) = papyr() else { print("no window"); exit(1) }
 let b = win[kCGWindowBounds as String] as! [String: CGFloat]
 let a = CommandLine.arguments
