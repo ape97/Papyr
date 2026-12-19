@@ -7,37 +7,94 @@
 <p align="center">A fast, native PDF editor for the Mac: read, retype, sign, redact and organise PDFs without a subscription.</p>
 
 <p align="center">
-  <a href="#build-and-test"><img src="https://img.shields.io/badge/macOS-26%2B-black?logo=apple" alt="macOS 26+"></a>
-  <a href="#build-and-test"><img src="https://img.shields.io/badge/Apple%20silicon-native-black?logo=apple" alt="Apple silicon"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/macOS-26%2B-black?logo=apple" alt="macOS 26+"></a>
+  <a href="docs/DEVELOPMENT.md"><img src="https://img.shields.io/badge/Swift-SwiftUI-orange?logo=swift" alt="Swift"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
+  <a href="#ai-assisted-development"><img src="https://img.shields.io/badge/built%20with-AI%20assistance-8A2BE2" alt="AI-assisted"></a>
 </p>
+
+<p align="center">
+  <img src="docs/screenshots/hero-light.png" alt="Papyr editing a line of text in a PDF (light)" width="49%">
+  <img src="docs/screenshots/hero-dark.png" alt="Papyr editing a line of text in a PDF (dark)" width="49%">
+</p>
+
+> [!NOTE]
+> This app was developed with AI assistance. See [AI-assisted development](#ai-assisted-development).
 
 Swift and SwiftUI on PDFKit, Vision and Core Graphics. No web view, no account, nothing leaves the Mac.
 
 ## In action
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/gifs/open-scroll.gif" alt="Opening a PDF, scrolling and searching"><br><b>Open, scroll, search</b></td>
-    <td width="50%"><img src="docs/gifs/edit-text.gif" alt="Clicking a line shows its font, retyping it, dragging another line"><br><b>Edit existing text</b> in the detected font</td>
-  </tr>
-  <tr>
-    <td><img src="docs/gifs/auto-ocr.gif" alt="A scanned receipt is recognised in the background, then searched"><br><b>Scans become searchable</b> on their own</td>
-    <td><img src="docs/gifs/pages.gif" alt="Reordering, rotating, deleting and inserting pages in the sidebar"><br><b>Pages</b>: reorder, rotate, delete, insert</td>
-  </tr>
-  <tr>
-    <td><img src="docs/gifs/sign.gif" alt="Placing a saved signature and today's date"><br><b>Sign</b> with a saved signature and the date</td>
-    <td><img src="docs/gifs/redact-save.gif" alt="Marking an amount, moving the mark, saving a copy; the text is gone"><br><b>True redaction</b>, then save a copy</td>
-  </tr>
-  <tr>
-    <td><img src="docs/gifs/library.gif" alt="PDF Library window with recent files, folders and a sortable list"><br><b>PDF Library</b>: every PDF on the Mac</td>
-    <td><img src="docs/gifs/compose.gif" alt="Writing a short text and turning it into a PDF"><br><b>Write</b> a document, get a PDF</td>
-  </tr>
-  <tr>
-    <td><img src="docs/gifs/protect.gif" alt="Protect sheet with AES-256 password, then Document Info"><br><b>Protect</b> with AES-256 and edit metadata</td>
-    <td></td>
-  </tr>
-</table>
+### Edit the text that is already there
+
+<p align="center">
+  <img src="docs/gifs/edit-text.gif" alt="Clicking a line shows its font, retyping it, dragging another line" width="720">
+</p>
+
+Click a line to pick it; Papyr detects its font, size and colour. Double-click to retype it in the same font on the same baseline, drag it to move it, Option-drag to copy it.
+
+### Mark an area and move it
+
+<p align="center">
+  <img src="docs/gifs/move-area.gif" alt="Dragging a box around a chart and moving it to another place on the page" width="720">
+</p>
+
+Pick **Move Area**, drag a box around text, a picture or a chart, then drag it where it belongs. Resize by the corner, Option-drag to copy, Undo as always. The moved area becomes a picture; the original stays under a patch until you redact it.
+
+### True redaction
+
+<p align="center">
+  <img src="docs/gifs/redact-save.gif" alt="Marking an amount, moving the mark, saving a copy; the text is gone" width="720">
+</p>
+
+Mark what must disappear and save. The marked areas are burned into the page and the text layer is rebuilt without them, so the covered text is gone from the file, not just hidden.
+
+### Scans search themselves
+
+<p align="center">
+  <img src="docs/gifs/auto-ocr.gif" alt="A scanned receipt is recognised in the background, then searched" width="720">
+</p>
+
+Pages without text are recognised in the background as soon as a file opens. You keep working; search simply starts to find the words.
+
+### Open, scroll, search
+
+<p align="center">
+  <img src="docs/gifs/open-scroll.gif" alt="Opening a PDF, scrolling and searching" width="720">
+</p>
+
+### Pages
+
+<p align="center">
+  <img src="docs/gifs/pages.gif" alt="Reordering, rotating, deleting and inserting pages in the sidebar" width="720">
+</p>
+
+Reorder by drag, rotate, delete, duplicate, insert pages from other files, and drag pages out into Finder or Mail as a new PDF.
+
+### Sign
+
+<p align="center">
+  <img src="docs/gifs/sign.gif" alt="Placing a saved signature and today's date" width="720">
+</p>
+
+Draw, type or import a signature once; place it with a click. The Date button writes today's date in the page's font.
+
+### Protect and document info
+
+<p align="center">
+  <img src="docs/gifs/protect.gif" alt="Protect sheet with AES-256 password, then Document Info" width="720">
+</p>
+
+Save with an AES-256 password, and edit or strip title, author, keywords and hidden metadata.
+
+### PDF Library and writing new documents
+
+<p align="center">
+  <img src="docs/gifs/library.gif" alt="PDF Library window with recent files, folders and a sortable list" width="49%">
+  <img src="docs/gifs/compose.gif" alt="Writing a short text and turning it into a PDF" width="49%">
+</p>
+
+The library lists every PDF on the Mac from Spotlight's index. **Write** turns a few lines of text into a PDF.
 
 <sub>The animations and screenshots are rendered by the app itself from invented sample documents (`scripts/media.sh`); nothing on a real Mac is recorded.</sub>
 
@@ -51,6 +108,7 @@ Swift and SwiftUI on PDFKit, Vision and Core Graphics. No web view, no account, 
 
 **Editing**
 - Text: click a line to pick it (font, size and colour are detected), double-click to retype, drag to move, Option-drag to copy, resize by the corner. Click empty space to add text in the nearest text's font.
+- Move Area: drag a box around text, pictures or graphics, then drag it where it belongs; resize by the corner, Option-drag to copy, arrow keys to nudge, Undo as always.
 - Markup: highlight, underline, strikethrough, freehand, shapes and arrows (filled or outlined), notes, pictures.
 - Forms: fill text fields, checkboxes, radio buttons and pop-ups with any tool.
 - Signatures: draw, type or import once, place with a click; the Date button writes today's date in the page's font.
@@ -98,7 +156,7 @@ Limits: the original text **stays in the file** under the patch (copy, search an
 
 | Action | Keys |
 |---|---|
-| Tools: Select, Text, Highlight, Draw, Shapes, Sign, Image, Redact, Crop, Note | V, T, H, D, S, G, I, R, C, N |
+| Tools: Select, Text, Move Area, Highlight, Draw, Shapes, Sign, Image, Redact, Crop, Note | V, T, M, H, D, S, G, I, R, C, N |
 | Save… / Close | ⌘S / ⌘W |
 | Undo / Redo | ⌘Z / ⇧⌘Z |
 | Zoom in / out / actual size / fit | ⌘+ / ⌘− / ⌘0 / ⌘9 |
@@ -110,8 +168,8 @@ Limits: the original text **stays in the file** under the patch (copy, search an
 
 ## For AI agents (MCP)
 
-`papyr-mcp` is a local [MCP](https://modelcontextprotocol.io) server with 33 PDF tools (read, search, render, OCR,
-pages, annotate, sign, forms, text edit, true redaction, AES-256 protection, conversion). Build it with
+`papyr-mcp` is a local [MCP](https://modelcontextprotocol.io) server with 34 PDF tools (read, search, render, OCR,
+pages, annotate, sign, forms, text edit, area move, true redaction, AES-256 protection, conversion). Build it with
 `scripts/build-mcp.sh`, then `claude mcp add papyr -- /path/to/papyr-mcp`. Inputs are never modified. Details:
 [docs/MCP.md](docs/MCP.md).
 
@@ -140,41 +198,94 @@ Measured by `scripts/bench.sh` on a Mac16,8 (Apple M4 Pro, 24 GB), macOS 27.0.1,
 
 ## Screenshots
 
-<p align="center">
-  <img src="docs/screenshots/light/document.png" alt="Document window with sidebar and tools (light)" width="49%">
-  <img src="docs/screenshots/dark/document.png" alt="Document window with sidebar and tools (dark)" width="49%">
-</p>
+<table>
+<tr>
+<td align="center"><img src="docs/screenshots/light/welcome.png" width="400"><br>Welcome window: open, write, recent files</td>
+<td align="center"><img src="docs/screenshots/dark/welcome.png" width="400"><br>Welcome window (dark)</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/light/redact.png" width="400"><br>Redaction marks before saving</td>
+<td align="center"><img src="docs/screenshots/dark/redact.png" width="400"><br>Redaction marks (dark)</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/light/save-sheet.png" width="400"><br>Save asks once: overwrite, copy next to it, or copy elsewhere</td>
+<td align="center"><img src="docs/screenshots/dark/save-sheet.png" width="400"><br>Save sheet (dark)</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/light/library.png" width="400"><br>PDF Library</td>
+<td align="center"><img src="docs/screenshots/dark/library.png" width="400"><br>PDF Library (dark)</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/light/composer.png" width="400"><br>Write a document</td>
+<td align="center"><img src="docs/screenshots/dark/composer.png" width="400"><br>Write a document (dark)</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/light/protect.png" width="400"><br>Protect with an AES-256 password</td>
+<td align="center"><img src="docs/screenshots/dark/protect.png" width="400"><br>Protect (dark)</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/light/document-info.png" width="400"><br>Document Info and metadata</td>
+<td align="center"><img src="docs/screenshots/dark/document-info.png" width="400"><br>Document Info (dark)</td>
+</tr>
+</table>
 
-| | Light | Dark |
-|---|---|---|
-| Welcome | [welcome](docs/screenshots/light/welcome.png) | [welcome](docs/screenshots/dark/welcome.png) |
-| Edit text | [edit-text](docs/screenshots/light/edit-text.png) | [edit-text](docs/screenshots/dark/edit-text.png) |
-| Redact | [redact](docs/screenshots/light/redact.png) | [redact](docs/screenshots/dark/redact.png) |
-| Save sheet | [save-sheet](docs/screenshots/light/save-sheet.png) | [save-sheet](docs/screenshots/dark/save-sheet.png) |
-| PDF Library | [library](docs/screenshots/light/library.png) | [library](docs/screenshots/dark/library.png) |
-| Write | [composer](docs/screenshots/light/composer.png) | [composer](docs/screenshots/dark/composer.png) |
-| Protect | [protect](docs/screenshots/light/protect.png) | [protect](docs/screenshots/dark/protect.png) |
-| Document Info | [document-info](docs/screenshots/light/document-info.png) | [document-info](docs/screenshots/dark/document-info.png) |
+## Requirements
 
-## Build and test
+- macOS 26 or later on Apple silicon
 
-Requires macOS 26 or later, Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+## Installation
+
+Papyr is not published as a download yet; it lives in a private repository. Build it from source (below) and move
+**Papyr.app** from the build folder to `/Applications`. Builds are ad-hoc signed and not notarized, so macOS blocks the first
+launch: open **System Settings → Privacy & Security** and click **Open Anyway**, or in Terminal:
+`xattr -dr com.apple.quarantine /Applications/Papyr.app`. To uninstall, quit Papyr and move it to the Trash.
+
+## Usage
+
+- Open a file from the welcome window, with ⌘O, by dropping it on the window or the Dock icon. Anything Papyr can read opens as a PDF.
+- Pick a tool from the bar at the bottom or by its key (V, T, M, H, D, S, G, I, R, C, N). **Aa** edits text: click, drag or double-click. **Move Area** (M) marks a box around anything on the page and moves it.
+- Save is a button in the toolbar; it asks once whether to overwrite, save a copy next to the file or elsewhere.
+- Drag pages from the sidebar's "Drag pages out" pill into Finder, Mail or any app.
+- Share, Save Reduced Copy, export pages and print live under the toolbar's share button and the File menu.
+
+## Build from source
+
+Requires macOS 26 or later, Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```sh
-scripts/check.sh      # xcodegen + warning-free Release build + headless self-test, prints RESULT: GREEN/RED
-scripts/media.sh      # regenerates docs/gifs and docs/screenshots from the app (needs Screen Recording for the terminal)
-scripts/bench.sh      # measures the numbers above, writes docs/BENCH.md
+git clone git@github.com:ape97/Papyr.git && cd Papyr
+./scripts/check.sh    # warning-free build + headless self-test + MCP test -> RESULT: GREEN
+./scripts/media.sh    # regenerates the README animations and screenshots (needs ffmpeg)
+./scripts/bench.sh    # measures the numbers above, writes docs/BENCH.md
 ```
 
-All three honour `PAPYR_BUILD_DIR` (default `build`). The self-test (`PAPYR_SELFTEST=1`) runs headless and covers fonts, import formats, editing, redaction, encryption, OCR and metadata. Demo and benchmark modes (`PAPYR_DEMO`, `PAPYR_BENCH`) only run with an isolated `CFFIXED_USER_HOME`, never take the keyboard focus and use generated files only. Ad-hoc signing by default; put your own team in `Config/Local.xcconfig` (git-ignored).
+The app ends up in `build/dd.noindex/Build/Products/Release/Papyr.app`. Layout, scripts, environment switches, signing and
+testing against real PDFs are described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Limits and roadmap
 
-- Edited text covers the original instead of rewriting the content stream; use Redact when text must disappear.
+- Edited text and moved areas cover the original instead of rewriting the content stream; use Redact when content must disappear. A moved area becomes a picture (taken at up to 4096 px), and on photos or patterned backgrounds the cover patch is a single sampled colour.
 - Signatures are visual only; cryptographic (certificate) signing is planned.
 - Redacted pages are flattened images with an OCR text layer.
 - Saving very large files is bound by PDFKit's serialisation (about 1 s for 1500 pages).
 - Not yet: form creation, stamps, page labels, bookmarks editing, batch actions, German UI.
+
+## Permissions and privacy
+
+- **Files**: Papyr reads and writes only the documents you open, drop or save. It never writes over your file without the Save question.
+- **Automation (Apple Events)**: used only to have an installed Pages, Numbers or Keynote export those files to PDF (started hidden). macOS asks the first time.
+- **Spotlight**: the PDF Library asks Spotlight's index for PDFs; nothing is indexed by Papyr itself.
+- **Screen Recording**: only the developer scripts (`scripts/media.sh`) need it, not the app.
+
+Everything stays on your Mac. The app makes no network requests and sends no telemetry; imported HTML is made self-contained first, so its remote images, stylesheets and frames are never fetched.
+The only stored data are your settings (user defaults) and the saved signatures, the library's list and the draft of a document you are writing in `~/Library/Application Support/Papyr`.
+
+## AI-assisted development
+
+Papyr was built with the help of an AI coding assistant: code, comments, documentation and the demo pipeline for the README media were
+written in collaboration with AI. Every change is built and checked with `scripts/check.sh` (warning-free build, headless
+self-test of formats, editing, redaction, encryption, OCR and metadata, MCP test, pass over real-world PDFs), and the app is
+in daily use on the maintainer's Mac.
 
 ## License
 

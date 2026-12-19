@@ -1,0 +1,79 @@
+# Development
+
+Everything you need to change, build, test and install Papyr yourself.
+
+## Prerequisites
+
+- macOS 26 or later, Xcode 26 or later
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`
+- `ffmpeg` only for regenerating the README animations (`brew install ffmpeg`)
+
+The Xcode project is generated from `project.yml` and not checked in. Run `xcodegen generate` and open `Papyr.xcodeproj`
+if you want to work in Xcode; the scripts below generate it themselves.
+
+## Project layout
+
+```
+project.yml                 XcodeGen project, two targets: Papyr (app) and papyr-mcp (command-line tool)
+Config/Signing.xcconfig     ad-hoc signing by default, optional Config/Local.xcconfig
+Papyr/
+  Core/                     document model (PDFFile), importers and format renderers, text fitting, redaction, AES-256 encryptor, OCR, metadata
+  UI/                       canvas (CanvasView), sidebar, toolbar, sheets, library, welcome window, drag and drop
+  App/                      app entry, self-tests, demo and benchmark engines
+  Resources/                Info.plist, asset catalog (app icon)
+PapyrMCP/                   the MCP server (shares Papyr/Core, no UI)
+scripts/                    check, build-mcp, test-mcp, media, bench, icon, live (manual UI driving helpers)
+docs/                       MCP.md, BENCH.md, PLATFORM.md, gifs/ and screenshots/ (README media), images/icon.png
+```
+
+## Scripts
+
+| Script | What it does |
+|---|---|
+| `./scripts/check.sh` | The gate. Warning-free Release build of the app and `papyr-mcp`, the headless self-test, the MCP end-to-end test and, when `build/corpus` exists, a pass over real-world PDFs. Ends with `RESULT: GREEN` or `RED`. |
+| `./scripts/build-mcp.sh` | Builds `papyr-mcp` and prints its path. |
+| `./scripts/test-mcp.sh` | Drives the MCP server over stdio with generated fixtures (`scripts/mcp_driver.py`). |
+| `./scripts/media.sh [scene …]` | Regenerates every README animation and screenshot from the app itself (invented sample documents, isolated home, no files of yours). Needs Screen Recording for the terminal. |
+| `./scripts/bench.sh` | Measures start time, open/scroll/save times and memory, writes `docs/BENCH.md`. |
+| `./scripts/icon.sh` | Generates the app icon into the asset catalog (uses `scripts/icon.swift`). |
+| `./scripts/unregister-build.sh` | Removes build copies of `Papyr.app` from LaunchServices so only the installed one shows in Launchpad. Runs at the end of `check.sh` and `media.sh`. |
+| `scripts/live/` | Manual helpers that post real mouse and keyboard events to a running Papyr and a fixture generator. Never run by the gate. |
+
+All scripts honour `PAPYR_BUILD_DIR` (default `build/dd.noindex`; use a `.noindex` name so Spotlight and Launchpad do not list build copies).
+Typical loop: edit, `./scripts/check.sh`, then copy `Papyr.app` from the build folder to `/Applications`.
+
+## Environment switches
+
+The app binary understands a few environment variables used by the scripts:
+
+- `PAPYR_SELFTEST=1` runs the headless logic tests (fonts, formats, editing, redaction, encryption, OCR, metadata, mouse, sharpness) and prints `RESULT: GREEN` or `RED`.
+- `PAPYR_CORPUS=<dir>` opens every PDF of a folder (copies only!) and checks opening, text editing fidelity, redaction and saving.
+- `PAPYR_DEMO=<scene>` plays a scripted README scene on invented documents; `PAPYR_DEMO_OUT`, `PAPYR_APPEARANCE` and `PAPYR_DEMO_WIDTH` configure it. `PAPYR_DEMO_HOME` and `PAPYR_DEMO_TIMEOUT` are read by `scripts/demo-run.sh` (isolated home, run timeout), not by the app.
+- `PAPYR_BENCH=1` runs the benchmark; `PAPYR_TOOL=<tool>` starts a window with a tool preselected (handy for manual screenshots).
+- `PAPYR_LIBRARY`, `PAPYR_SIGNATURES_DIR` redirect library and signature storage to scratch folders.
+
+## Testing against real PDFs
+
+Never test on originals. Copy a few PDFs to `build/corpus` (git-ignored) and run `PAPYR_CORPUS=$PWD/build/corpus` through
+`check.sh`; the gate opens each file, edits a line, redacts, saves and compares pixels (median deviation 0.017 at the last run).
+For the user interface, the `scripts/live/drive.swift` helper posts real input events to the running app (Accessibility
+permission for the terminal required; it moves the pointer for a moment).
+
+## Signing
+
+Builds are ad-hoc signed, so no developer account is needed. To sign with your own certificate, create the git-ignored
+`Config/Local.xcconfig` with `CODE_SIGN_IDENTITY` and `DEVELOPMENT_TEAM`.
+
+## How it works
+
+- **Document model**: `PDFFile` (a `ReferenceFileDocument`) wraps a `PDFDocument`; every edit goes through it so undo, redo and
+  the dirty state stay consistent. Imported formats are converted to PDF pages first.
+- **Safe output**: every path that emits bytes or pixels (save, copy, extract, share, export, print, drag out, MCP) goes through
+  one burn-in step: pending redactions are applied and metadata is scrubbed.
+- **Text editing**: `LineFitter` reads the text runs of a line, `FontMatcher` maps the embedded font to an installed family,
+  `Annotate.lineEdit` places a patch in the sampled paper colour and the new text on the original baseline.
+- **OCR**: `AutoOCR` recognises pages without text in the background after opening and swaps in the text layer without losing outline or links.
+
+## Contributing
+
+Run `./scripts/check.sh` before every change; it must end with `RESULT: GREEN` and no warnings.
