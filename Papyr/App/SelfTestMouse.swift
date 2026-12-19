@@ -168,6 +168,16 @@ enum SelfTestMouse {
         r.gesture { r.key(126, "\u{F700}", flags: .shift) }
         check(r.boxes.count == 1 && near(r.boxes[0].bounds, ref, dy: 10), "mouse4: Shift-Up on a picked line moves it 10 pt")
 
+        // 2b. repeated double-click (clicks 1 then 2) + Return on the same spot opens the editor every time
+        r = Rig(doc()); r.ws.tool = .text
+        var opened = 0
+        for _ in 0..<4 {
+            r.mouse(at: onLine); r.mouse(at: onLine, clicks: 2)
+            if r.editor?.string == line { opened += 1 }
+            r.key(36, "\r", to: r.editor)
+        }
+        check(opened == 4 && r.editor == nil && r.annotations.isEmpty, "mouse2b: 4 of 4 double-click/Return cycles open the editor, no change left (\(opened))")
+
         // 2. double-click edits inline, typing replaces, Return commits
         r = Rig(doc()); r.ws.tool = .text
         r.gesture { r.mouse(at: onLine, clicks: 2) }

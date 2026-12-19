@@ -5,12 +5,14 @@ import AppKit
 // unobscured; the pointer moves for the duration of a command and is restored afterwards.
 // drive <cmd> ...: win | click x y [clicks] | drag x1 y1 x2 y2 [opt] | key code [cmd]  (window-relative points;
 // the keyboard is layout-dependent: Z is keycode 6 on US, 16 on German QWERTZ)
+// The largest layer-0 window: while text is edited macOS adds a small layer-0 input indicator window to the app,
+// often listed first; taking it shifted every click (looked like "every second double-click fails").
 func papyr() -> (pid: pid_t, win: [String: Any])? {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-    for w in list where (w[kCGWindowOwnerName as String] as? String) == "Papyr" && (w[kCGWindowLayer as String] as? Int) == 0 {
-        return (pid_t(w[kCGWindowOwnerPID as String] as! Int), w)
-    }
-    return nil
+    func area(_ w: [String: Any]) -> CGFloat { let b = w[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]; return (b["Width"] ?? 0) * (b["Height"] ?? 0) }
+    let wins = list.filter { ($0[kCGWindowOwnerName as String] as? String) == "Papyr" && ($0[kCGWindowLayer as String] as? Int) == 0 }
+    guard let w = wins.max(by: { area($0) < area($1) }) else { return nil }
+    return (pid_t(w[kCGWindowOwnerPID as String] as! Int), w)
 }
 guard CommandLine.arguments.count > 1 else { print("usage: drive win|click|drag|key ..."); exit(2) }
 guard let (pid, win) = papyr() else { print("no window"); exit(1) }
