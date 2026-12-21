@@ -51,6 +51,7 @@ final class AutoOCR {
         var page: PDFPage
         var ref: CGPDFPage
         var size: CGSize
+        var crop: CGRect, toDisplay: CGAffineTransform, rotation: Int
         var annotations: Int
         var data: Data?
     }
@@ -66,16 +67,16 @@ final class AutoOCR {
                 while inflight < Self.maxConcurrent, Self.enabled, !isPaused(), let page = await nextPage() {
                     guard let ref = page.pageRef else { continue }
                     let size = PageGeometry.displaySize(page)
-                    let wrapped = Result(page: page, ref: ref, size: size, annotations: page.annotations.count, data: nil)
+                    let wrapped = Result(page: page, ref: ref, size: size, crop: page.bounds(for: .cropBox), toDisplay: page.transform(for: .cropBox), rotation: page.rotation, annotations: page.annotations.count, data: nil)
                     startOrder.append(file.pdf.index(for: page))
                     inflight += 1
                     publish()
                     group.addTask(priority: .utility) {
                         var out = wrapped
-                        guard let image = OCR.render(ref: out.ref, size: out.size, dpi: AutoOCR.dpi) else { return out }
+                        guard let image = OCR.render(ref: out.ref, size: out.size, toDisplay: out.toDisplay, dpi: AutoOCR.dpi) else { return out }
                         let fast = image.width * image.height > AutoOCR.fastAbovePixels
                         let lines = OCR.recognize(image, pageSize: out.size, fast: fast)
-                        if !lines.isEmpty { out.data = OCR.searchablePageData(ref: out.ref, size: out.size, lines: lines) }
+                        if !lines.isEmpty { out.data = OCR.searchablePageData(ref: out.ref, crop: out.crop, toDisplay: out.toDisplay, lines: lines) }
                         return out
                     }
                 }
@@ -102,7 +103,7 @@ final class AutoOCR {
         defer { finished += 1 }
         guard let data = r.data, let new = PDFDocument(data: data)?.page(at: 0) else { return }
         // The user touched the page meanwhile: drop the result and look at the page again later.
-        if r.page.annotations.count != r.annotations || isPaused() {
+        if r.page.annotations.count != r.annotations || r.page.bounds(for: .cropBox) != r.crop || r.page.rotation != r.rotation || isPaused() {
             if retries[id, default: 0] < 2 { retries[id, default: 0] += 1; handled.remove(id) }
             return
         }

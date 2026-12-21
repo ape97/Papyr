@@ -16,7 +16,7 @@ struct ToolDock: View {
                 if folded { bubble } else {
                     // smaller buttons before anything runs out of a narrow window
                     ViewThatFits(in: .horizontal) { palette(38); palette(33); palette(28) }
-                        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                        .panelGlass(in: .rect(cornerRadius: 18))
                         .glassEffectID("tools", in: glass)
                 }
             }
@@ -60,7 +60,7 @@ struct ToolDock: View {
                 .frame(width: 46, height: 46).contentShape(Circle())
         }
         .buttonStyle(.plain).help("Show Tools").accessibilityLabel("Show Tools")
-        .glassEffect(.regular.interactive(), in: .circle)
+        .panelGlass(interactive: true, in: .circle)
         .glassEffectID("tools", in: glass)
     }
 
@@ -153,10 +153,23 @@ struct WrapRow: Layout {
     }
 }
 
+/// Glass over a page. In dark mode pages stay white and shine through, so labels get a dark ground.
+private struct PanelGlass<S: InsettableShape>: ViewModifier {
+    let shape: S, interactive: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.background(Color(white: 0.13).opacity(scheme == .dark ? 0.82 : 0), in: shape)
+            .glassEffect(.regular.interactive(interactive), in: shape)
+    }
+}
+
 extension View {
+    func panelGlass(interactive: Bool = false, in shape: some InsettableShape) -> some View { modifier(PanelGlass(shape: shape, interactive: interactive)) }
+
     /// The glass bar above the palette.
     func contextGlass() -> some View {
-        padding(.horizontal, 16).padding(.vertical, 9).glassEffect(.regular, in: .rect(cornerRadius: 20))
+        padding(.horizontal, 16).padding(.vertical, 9).panelGlass(in: .rect(cornerRadius: 20))
     }
 }
 
@@ -228,7 +241,7 @@ struct ContextBar: View {
                         Image(systemName: "arrow.up.right").accessibilityLabel("Arrow").tag(Shape.arrow)
                     }.pickerStyle(.segmented).fixedSize().labelsHidden()
                     swatches; Slider(value: $ws.lineWidth, in: 1...12).frame(width: 80)
-                    Toggle(isOn: $ws.shapeFill) { Image(systemName: "paintbucket") }.toggleStyle(.button).controlSize(.small)
+                    Toggle(isOn: $ws.shapeFill) { Image(systemName: "paint.bucket.classic") }.toggleStyle(.button).controlSize(.small)
                         .help("Fill the shape").accessibilityLabel("Fill")
                     if ws.shapeFill {
                         Slider(value: $ws.fillOpacity, in: 0.2...1).frame(width: 70).help("Fill opacity").accessibilityLabel("Fill Opacity")

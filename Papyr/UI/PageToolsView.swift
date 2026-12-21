@@ -277,6 +277,6 @@ struct SizeChip: View {
         }
         .font(.callout)
         .padding(.horizontal, 14).padding(.vertical, 7)
-        .glassEffect(.regular, in: .capsule)
+        .panelGlass(in: .capsule)
     }
 }

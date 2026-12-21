@@ -188,7 +188,7 @@ final class Workspace {
         if autoOCR == nil {
             let auto = AutoOCR(file: file)
             auto.currentPage = { [weak self] in self?.currentPage ?? 0 }
-            auto.isPaused = { [weak self] in self?.busy != nil || self?.toolRunning == true }
+            auto.isPaused = { [weak self] in self?.busy != nil || self?.toolRunning == true || self?.canvas?.isDragging == true }
             auto.onProgress = { [weak self] p in
                 withAnimation(.easeInOut(duration: 0.3)) { self?.ocrProgress = p.map { (done: $0.0, total: $0.1) } }
             }

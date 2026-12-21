@@ -19,11 +19,11 @@ enum OCR {
     /// Upright bitmap of the page content (no annotations), `dpi` resolution.
     static func render(_ page: PDFPage, dpi: CGFloat) -> CGImage? {
         guard let ref = page.pageRef else { return nil }
-        return render(ref: ref, size: PageGeometry.displaySize(page), dpi: dpi)
+        return render(ref: ref, size: PageGeometry.displaySize(page), toDisplay: page.transform(for: .cropBox), dpi: dpi)
     }
 
     /// Same from the raw page reference, so it can run off the main thread.
-    static func render(ref: CGPDFPage, size: CGSize, dpi: CGFloat) -> CGImage? {
+    static func render(ref: CGPDFPage, size: CGSize, toDisplay: CGAffineTransform, dpi: CGFloat) -> CGImage? {
         var scale = dpi / 72
         let maxPixels: CGFloat = 50_000_000
         if size.width * size.height * scale * scale > maxPixels { scale = sqrt(maxPixels / (size.width * size.height)) }
@@ -34,7 +34,7 @@ enum OCR {
         ctx.setFillColor(NSColor.white.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.scaleBy(x: scale, y: scale)
-        ctx.concatenate(ref.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true))
+        ctx.concatenate(toDisplay)
         ctx.drawPDFPage(ref)
         return ctx.makeImage()
     }
@@ -181,8 +181,9 @@ enum OCR {
     /// PDF bytes of one page = original content (still vector / original image) + invisible recognised text.
     /// Works off the main thread (only touches the page reference). Keeps the page space (crop box, content direction), so
     /// annotations stay valid as they are; the caller sets the page's rotation on the result.
-    static func searchablePageData(ref: CGPDFPage, size: CGSize, lines: [OCRLine]) -> Data? {
-        var box = ref.getBoxRect(.cropBox).intersection(ref.getBoxRect(.mediaBox))
+    /// `crop` and `toDisplay` come from the live page: the reference does not know a crop made in this session.
+    static func searchablePageData(ref: CGPDFPage, crop: CGRect, toDisplay: CGAffineTransform, lines: [OCRLine]) -> Data? {
+        var box = crop.intersection(ref.getBoxRect(.mediaBox))
         let data = NSMutableData()
         guard !box.isEmpty, let consumer = CGDataConsumer(data: data as CFMutableData),
               let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
@@ -191,7 +192,7 @@ enum OCR {
         ctx.drawPDFPage(ref)
         ctx.restoreGState()
         // the lines are measured on the upright page
-        ctx.concatenate(ref.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true).inverted())
+        ctx.concatenate(toDisplay.inverted())
         drawInvisibleText(lines, in: ctx)
         ctx.endPDFPage()
         ctx.closePDF()
@@ -201,7 +202,7 @@ enum OCR {
     /// New page = original page content + invisible recognised text, annotations carried over.
     static func searchablePage(from page: PDFPage, lines: [OCRLine]) -> PDFPage? {
         guard let ref = page.pageRef,
-              let data = searchablePageData(ref: ref, size: PageGeometry.displaySize(page), lines: lines),
+              let data = searchablePageData(ref: ref, crop: page.bounds(for: .cropBox), toDisplay: page.transform(for: .cropBox), lines: lines),
               let new = PDFDocument(data: data)?.page(at: 0) else { return nil }
         new.rotation = page.rotation
         moveAnnotations(from: page, to: new)

@@ -154,6 +154,30 @@ enum SelfTestMouse {
         r.redo()
         check(r.boxes.count == 1 && r.covers.count == 1 && near(r.boxes[0].bounds, ref, dx: 40, dy: -30), "mouse1: redo reapplies the move")
 
+        // 1b. Escape, delete or another tool in the middle of a drag: nothing has happened, letting go does nothing
+        for (name, stop) in [("Escape", { (r: Rig) in r.key(53, "\u{1B}") }), ("another tool", { (r: Rig) in r.ws.tool = .markup; r.canvas.toolChanged() })] {
+            let c = Rig(doc()); c.ws.tool = .browse
+            let box = Annotate.textBox("Free text ✓ 漢字", topLeft: CGPoint(x: 100, y: 400), on: c.page, font: NSFont(name: "Helvetica", size: 20)!, color: .black)
+            c.gesture { c.file.add(box, to: c.page, name: "Add") }
+            let at = box.bounds, mid = CGPoint(x: at.midX, y: at.midY)
+            c.press(at: mid); c.dragTo(CGPoint(x: mid.x + 30, y: mid.y)); c.dragTo(CGPoint(x: mid.x + 60, y: mid.y))
+            check(c.canvas.isDragging, "mouse1b: the box is in the air")
+            stop(c)
+            c.gesture { c.dragTo(CGPoint(x: mid.x + 90, y: mid.y)); c.release(at: CGPoint(x: mid.x + 90, y: mid.y)) }
+            check(box.bounds == at && box.shouldDisplay && !c.canvas.isDragging, "mouse1b: \(name) in the middle of a drag puts the box back")
+        }
+        // 1c. characters the font lacks still show, next to those it has
+        do {
+            let c = Rig(doc()), font = NSFont(name: "Helvetica", size: 20)!
+            func ink(_ s: String) -> Int {
+                let b = Annotate.textBox(s, topLeft: CGPoint(x: 100, y: 400), on: c.page, font: font, color: .black)
+                c.page.addAnnotation(b); defer { c.page.removeAnnotation(b) }
+                return c.ink(in: b.bounds.insetBy(dx: -2, dy: -2))
+            }
+            let known = ink("done"), both = ink("done 漢字")
+            check(known > 20 && both > known + 40, "mouse1c: text with characters outside the font is drawn whole (\(known), \(both))")
+        }
+
         // 4. arrows nudge the selected box (the redone box is not canvas-selected: select by click)
         r.mouse(at: CGPoint(x: ref.midX + 40, y: ref.midY - 30))
         check(r.canvas.selected?.annotation === moved, "mouse4: click on the box selects it")

@@ -15,6 +15,7 @@ final class CanvasView: PDFView {
     }
     private var drag: Drag?
     private var dragPage: PDFPage?
+    private var dragCancelled = false
     private(set) var selected: (annotation: PDFAnnotation, page: PDFPage)?
     private var editor: InlineEditor?
     /// A line of page text picked with the Text tool (not yet an annotation): drag moves it, Return edits, Delete hides.
@@ -117,7 +118,20 @@ final class CanvasView: PDFView {
         updateOverlay()
     }
 
+    /// An object is being moved, resized or drawn right now.
+    var isDragging: Bool { drag != nil }
+
+    /// Escape, delete or another tool in the middle of a drag: everything goes back, letting go does nothing any more.
+    private func cancelDrag() {
+        guard drag != nil else { return }
+        drag = nil
+        dragCancelled = true
+        if let page = dragPage { drop(on: page) }
+        updateOverlay()
+    }
+
     func toolChanged() {
+        cancelDrag()
         commitEditor()
         lineSelection = nil
         workspace?.placingDate = false
@@ -173,6 +187,7 @@ final class CanvasView: PDFView {
     // MARK: Mouse
 
     override func mouseDown(with event: NSEvent) {
+        dragCancelled = false
         let viewPoint = convert(event.locationInWindow, from: nil)
         if let ws = workspace, ws.tool == .fill, ws.forms.mouseDown(event, in: self) { return }
         // Form fields work with every tool: PDFKit handles the click and keeps the keyboard focus in the field.
@@ -261,7 +276,7 @@ final class CanvasView: PDFView {
         guard liveRect == nil else { return }
         settle += 1
         let image = AnnotationSnapshot.image(a, on: page, scale: scaleFactor * (window?.backingScaleFactor ?? 2))
-        overlay.update { overlay.setPreview(viewRect(a.bounds, on: page), image: image) }
+        overlay.update { overlay.setCover(nil); overlay.setPreview(viewRect(a.bounds, on: page), image: image) }
         guard !keepOriginal else { return }
         lifted = a
         a.shouldDisplay = false
@@ -281,6 +296,7 @@ final class CanvasView: PDFView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if dragCancelled { return }
         guard let drag, let page = dragPage else { return super.mouseDragged(with: event) }
         let p = convert(convert(event.locationInWindow, from: nil), to: page)
         switch drag {
@@ -343,6 +359,7 @@ final class CanvasView: PDFView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if dragCancelled { dragCancelled = false; return }
         guard let drag, let page = dragPage, let ws = workspace, let file else { return super.mouseUp(with: event) }
         self.drag = nil
         let live = liveRect
@@ -521,6 +538,10 @@ final class CanvasView: PDFView {
         let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
         let arrows: [UInt16: CGVector] = [123: CGVector(dx: -step, dy: 0), 124: CGVector(dx: step, dy: 0),
                                           125: CGVector(dx: 0, dy: -step), 126: CGVector(dx: 0, dy: step)]
+        if isDragging {                                                  // no other key acts on an object in the air
+            if event.keyCode == 53 { cancelDrag() }
+            return
+        }
         switch event.keyCode {
         case 51, 117:                                                    // delete / forward delete
             if let l = lineSelection {
@@ -651,7 +672,12 @@ final class CanvasView: PDFView {
             } else {
                 // A box from a reopened file: PDFKit would lay new text out in page direction (sideways on turned pages)
                 let turn = LineFitter.rotation(page.rotation), r = oldBounds.applying(turn.inverted())
-                let box = Annotate.textBox(text, topLeft: CGPoint(x: r.minX, y: r.maxY).applying(turn), on: page, font: style.font, color: style.color)
+                // text that the box had wrapped keeps its width
+                let wraps = old.components(separatedBy: "\n").contains { Annotate.measure($0, font: style.font, width: nil).width > r.width + 2 }
+                let box = Annotate.textBox(text, topLeft: CGPoint(x: r.minX, y: r.maxY).applying(turn), on: page, font: style.font, color: style.color,
+                                           width: wraps ? r.width - 2 * TextLineAnnotation.pad : nil)
+                box.color = a.color
+                box.userName = a.userName
                 file.perform(String(localized: "Edit Text"), redo: { page.removeAnnotation(a); page.addAnnotation(box) },
                              undo: { page.removeAnnotation(box); page.addAnnotation(a) })
             }

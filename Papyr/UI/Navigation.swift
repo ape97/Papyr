@@ -11,7 +11,7 @@ struct PageChip: View {
                 .padding(.horizontal, 12).padding(.vertical, 6)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular, in: .capsule)
+        .panelGlass(in: .capsule)
         .help("Go to Page…")
         .accessibilityLabel("Page \(ws.currentPage + 1) of \(ws.pageCount). Go to page")
     }
@@ -21,7 +21,7 @@ struct FormHint: View {
     var body: some View {
         Label("Fill in the form fields directly", systemImage: "list.bullet.rectangle")
             .font(.callout).padding(.horizontal, 12).padding(.vertical, 6)
-            .glassEffect(.regular, in: .capsule)
+            .panelGlass(in: .capsule)
     }
 }
 
@@ -97,7 +97,7 @@ struct OCRChip: View {
             Text("Recognizing text… \(min(done + 1, total))/\(total)").font(.caption).monospacedDigit()
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
-        .glassEffect(.regular, in: .capsule)
+        .panelGlass(in: .capsule)
         .allowsHitTesting(false)
         .accessibilityLabel("Recognizing text, page \(min(done + 1, total)) of \(total)")
     }

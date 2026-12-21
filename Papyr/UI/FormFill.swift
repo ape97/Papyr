@@ -398,7 +398,7 @@ private struct SuggestionList: View {
         }
         .padding(6)
         .frame(minWidth: 200, maxWidth: 320, alignment: .leading)
-        .glassEffect(.regular, in: .rect(cornerRadius: 12))
+        .panelGlass(in: .rect(cornerRadius: 12))
         .fixedSize()
     }
 }
@@ -422,7 +422,7 @@ struct FillBar: View {
             Button("My Details…", systemImage: "person.crop.circle") { showDetails = true }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
-        .glassEffect(.regular, in: .capsule)
+        .panelGlass(in: .capsule)
         .onAppear { forms.analyze() }
         .sheet(isPresented: $showDetails) { DetailsSheet(forms: forms) }
     }

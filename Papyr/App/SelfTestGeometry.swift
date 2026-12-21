@@ -66,7 +66,28 @@ enum SelfTestGeometry {
         try? NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + file))
     }
 
+    /// A scan cropped (and turned) in this session keeps its crop when text is recognised, and the words sit on the picture.
+    private static func cropped(_ check: (Bool, String) -> Void) {
+        for turn in [0, 90] {
+            let paper = papers[0], flat = image(document(paper).page(at: 0)!, scale: 3)
+            guard let scan = OCR.rasterPage(image: flat, size: paper.size, lines: []) else { check(false, "crop then OCR: scan"); continue }
+            let holder = PDFDocument(); holder.insert(scan, at: 0)
+            let page = holder.page(at: 0)!, crop = CGRect(x: 30, y: paper.size.height - 260, width: paper.size.width - 60, height: 230)
+            page.setBounds(crop, for: .cropBox); page.rotation = turn
+            let shown = PageGeometry.displaySize(page)
+            guard let picture = OCR.render(page, dpi: 200), let new = OCR.searchablePage(from: page, lines: OCR.recognize(picture, pageSize: shown)) else { check(false, "crop then OCR \(turn): page"); continue }
+            let out = PDFDocument(); out.insert(new, at: 0)
+            check(new.bounds(for: .cropBox).equalTo(crop) && new.rotation == turn, "crop then OCR \(turn): the crop stays")
+            guard turn == 0 else { continue }                         // sideways text is not read on purpose
+            let hit = out.findString("paragraph", withOptions: .caseInsensitive).first?.bounds(for: new) ?? .null
+            let font = NSFont(name: "Helvetica", size: 12)!, x = 60 + ("Second " as NSString).size(withAttributes: [.font: font]).width
+            let want = CGRect(x: x, y: baseline(1, paper.size), width: ("paragraph" as NSString).size(withAttributes: [.font: font]).width, height: 8)
+            check(!hit.isNull && abs(hit.minX - want.minX) < 4 && abs(hit.maxX - want.maxX) < 4 && hit.intersects(want), "crop then OCR: the words sit on the picture (\(hit), \(want))")
+        }
+    }
+
     static func run(_ check: @escaping (Bool, String) -> Void) async {
+        cropped(check)
         for p in papers {
             let doc = document(p)
             let rig = SelfTestMouse.Rig(doc)

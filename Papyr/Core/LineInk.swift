@@ -23,6 +23,11 @@ struct LineBand {
 enum LineInk {
     /// Bands of every line of a selection, one entry per line and page.
     static func bands(of selection: PDFSelection) -> [(page: PDFPage, band: LineBand)] {
+        lines(of: selection).map { ($0.page, $0.band) }
+    }
+
+    /// The bands together with PDFKit's own line boxes, grown over accents that stand out of them (both in line space).
+    static func lines(of selection: PDFSelection) -> [(page: PDFPage, band: LineBand, box: CGRect)] {
         var lines: [(page: PDFPage, rect: CGRect, angle: Int, size: CGFloat)] = []
         for line in selection.selectionsByLine() {
             for page in line.pages {
@@ -33,14 +38,15 @@ enum LineInk {
                 lines.append((page, b.applying(LineFitter.rotation(angle).inverted()), angle, FontMatcher.style(of: line)?.font.pointSize ?? 0))
             }
         }
-        var rasters: [String: Raster] = [:]
+        var rasters: [String: Raster] = [:], current: PDFPage?
         return lines.map { l in
+            if current !== l.page { rasters = [:]; current = l.page }       // one page picture at a time
             let key = "\(ObjectIdentifier(l.page).hashValue)/\(l.angle)"
             if rasters[key] == nil {
                 let all = lines.filter { $0.page === l.page && $0.angle == l.angle }.reduce(CGRect.null) { $0.union($1.rect.insetBy(dx: -1, dy: -$1.rect.height)) }
                 rasters[key] = Raster(page: l.page, rect: all, angle: l.angle)
             }
-            return (l.page, band(l.rect, size: l.size, angle: l.angle, in: rasters[key]))
+            return (l.page, band(l.rect, size: l.size, angle: l.angle, in: rasters[key]), whole(l.rect, in: rasters[key]))
         }
     }
 
@@ -83,6 +89,23 @@ enum LineInk {
                 return n > (b - a) * 9 / 10 ? 0 : n
             }
         }
+    }
+
+    /// The box plus the ink right above and below it that is not clearly part of the neighbouring line.
+    private static func whole(_ box: CGRect, in raster: Raster?) -> CGRect {
+        guard let raster else { return box }
+        let reach = box.height * 0.22
+        /// Rows from the box outwards; returns how many of them still belong to the line.
+        func extra(_ p: [Int]) -> Int {
+            guard let last = p.lastIndex(where: { $0 > 0 }) else { return 0 }
+            if last < p.count - 1 { return last + 1 }                       // ends inside the window: all of it is ours
+            guard let gap = p.lastIndex(of: 0) else { return p.count }      // no gap to the neighbour: rather too much
+            return (p[..<gap].lastIndex { $0 > 0 } ?? -1) + 1
+        }
+        let top = min(max(raster.row(box.maxY), 0), raster.h), bottom = min(max(raster.row(box.minY), 0), raster.h)
+        let above = min(max(raster.row(box.maxY + reach), 0), top)..<top, below = bottom..<max(min(raster.row(box.minY - reach), raster.h), bottom)
+        let up = extra(raster.profile(box.minX, box.maxX, rows: above).reversed()), down = extra(raster.profile(box.minX, box.maxX, rows: below))
+        return CGRect(x: box.minX, y: box.minY - CGFloat(down) / raster.scale, width: box.width, height: box.height + CGFloat(up + down) / raster.scale)
     }
 
     private static func band(_ box: CGRect, size: CGFloat, angle: Int, in raster: Raster?) -> LineBand {

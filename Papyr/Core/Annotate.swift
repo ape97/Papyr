@@ -64,7 +64,7 @@ final class TextLineAnnotation: PDFAnnotation {
         let f = drawFont as CTFont, c = fontColor ?? .black
         return text.components(separatedBy: "\n").map {
             GlyphRun($0, font: f, color: c, kern: kern) ?? GlyphRun($0, font: FontMatcher.installedLookalike(drawFont) as CTFont, color: c, kern: kern)
-                ?? GlyphRun("", font: f, color: c, kern: 0)!
+                ?? GlyphRun($0, substituting: f, color: c, kern: kern)
         }
     }
 
@@ -96,6 +96,8 @@ final class TextLineAnnotation: PDFAnnotation {
     func duplicate() -> TextLineAnnotation {
         let c = TextLineAnnotation(text: contents ?? "", font: drawFont, color: fontColor ?? .black, kern: kern, baseline: baseline, angle: angle)
         c.bounds = bounds
+        c.color = color
+        c.userName = userName
         return c
     }
 
@@ -111,6 +113,7 @@ final class TextLineAnnotation: PDFAnnotation {
         context.saveGState()
         // PDFKit interprets annotation drawing in display space (crop offset, page rotation): map page space onto it
         if let page { context.concatenate(page.transform(for: box)) }
+        if color.alphaComponent > 0 { context.setFillColor(color.cgColor); context.fill(bounds) }
         let b = baseline
         context.translateBy(x: b.x, y: b.y)
         context.concatenate(toPage)
@@ -149,11 +152,12 @@ enum Annotate {
         }
     }
 
-    /// Redaction marks over selected text: the whole letters with accents and descenders, not the neighbouring lines.
+    /// Redaction marks over selected text. Never smaller than the line box: the measured band follows the common letter
+    /// size, so a bigger word, an accent or slanted text could stick out of it.
     static func redactionMarks(_ selection: PDFSelection) -> [(PDFPage, PDFAnnotation)] {
-        LineInk.bands(of: selection).map { page, line in
-            var line = line
-            line.rect = line.rect.insetBy(dx: -1, dy: -1)
+        LineInk.lines(of: selection).map { page, band, box in
+            var line = band
+            line.rect = band.rect.union(box).insetBy(dx: -1, dy: -1)
             return (page, redactionMark(line.pageRect))
         }
     }

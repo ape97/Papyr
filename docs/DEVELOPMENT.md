@@ -51,7 +51,8 @@ The app binary understands a few environment variables used by the scripts:
 - `PAPYR_CORPUS=<dir>` opens every PDF of a folder (copies only!) and checks opening, text editing fidelity, redaction and saving.
 - `PAPYR_DEMO=<scene>` plays a scripted README scene on invented documents; `PAPYR_DEMO_OUT`, `PAPYR_APPEARANCE` and `PAPYR_DEMO_WIDTH` configure it. `PAPYR_DEMO_HOME` and `PAPYR_DEMO_TIMEOUT` are read by `scripts/demo-run.sh` (isolated home, run timeout), not by the app.
 - `PAPYR_BENCH=1` runs the benchmark; `PAPYR_TOOL=<tool>` starts a window with a tool preselected (handy for manual screenshots).
-- `PAPYR_LIBRARY`, `PAPYR_SIGNATURES_DIR` redirect library and signature storage to scratch folders.
+- `PAPYR_LIBRARY` redirects the library to a scratch folder; `PAPYR_SIGNATURES_DIR` does the same for signatures in `papyr-mcp` only. To keep the app away from your own signatures and details, start it with `CFFIXED_USER_HOME=<scratch folder>`.
+- `PAPYR_SHOTS=<dir>` (existing folder) makes the `bars`, `forms`, `geometry` and `redact` self-tests keep pictures for a look by eye. `PAPYR_ONSCREEN=1` puts the window of the `speed` self-test on the screen, where PDFKit really draws.
 - `PAPYR_PHONE_SHOTS=<dir>` (existing folder) makes the `phone` self-test keep PNGs of the iPhone page, the received signature and the signature sheet.
 
 ## Testing against real PDFs

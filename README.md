@@ -61,7 +61,7 @@ Honest limits: Fill and Halve only hide what is cut away (Redact removes it for 
   <img src="docs/gifs/redact-save.gif" alt="Marking an amount, moving the mark, saving a copy; the text is gone" width="720">
 </p>
 
-Mark what must disappear and save. The marked areas are burned into the page and the text layer is rebuilt without them, so the covered text is gone from the file, not just hidden.
+Drag over the text that must disappear (or draw a box; Option always draws one) and save. The marked areas are burned into the page and the text layer is rebuilt without them, so the covered text is gone from the file, not just hidden.
 
 ### Scans search themselves
 
@@ -129,10 +129,12 @@ The library lists every PDF on the Mac from Spotlight's index. **Write** turns a
 - Move Area: drag a box around text, pictures or graphics, then drag it where it belongs; resize by the corner, Option-drag to copy, arrow keys to nudge, Undo as always.
 - Markup: highlight, underline, strikethrough, freehand, shapes and arrows (filled or outlined), notes, pictures.
 - Forms: fill text fields, checkboxes, radio buttons and pop-ups with any tool.
+- Fill Form (F): finds the places to fill in, in real forms and also on flat PDFs and scans (lines, boxes, checkboxes next to a label). Click one and type, or take a suggestion from your own details (name, address, e-mail …), typed in once or read from Contacts when you ask for it. **Fill All From My Details** fills what it recognises, as one undo step.
 - Signatures: draw, type or import once, or sign with a finger on an iPhone; save it or use it once; place with a click. The Date button writes today's date in the page's font.
 - Pages: reorder by drag, rotate, delete, duplicate, insert blank pages or pages from other files, extract, crop.
 - Tools: normalise page sizes (everything A4), page numbers, watermark, pages per sheet, booklet, halve, remove blank pages, split, extract images.
 - Drag out: drag selected pages from the sidebar's "Drag pages out" pill, a library or recent file, or the title-bar icon into Finder, Mail or any app; no menu, no save dialog. Pages arrive as a new PDF (marks burned in, metadata scrubbed), files as untouched copies.
+- The tool bar folds into a small bubble in the corner when you only want to read, and keeps clear of a Dock that hides itself.
 - Undo and redo for every step. Edits are never autosaved over your file.
 
 **Saving and sharing**
@@ -175,7 +177,7 @@ Limits: the original text **stays in the file** under the patch (copy, search an
 
 | Action | Keys |
 |---|---|
-| Tools: Select, Text, Move Area, Highlight, Draw, Shapes, Sign, Image, Redact, Crop, Note | V, T, M, H, D, S, G, I, R, C, N |
+| Tools: Select, Text, Move Area, Highlight, Draw, Shapes, Sign, Fill Form, Image, Redact, Crop, Note | V, T, M, H, D, S, G, F, I, R, C, N |
 | Save… / Close | ⌘S / ⌘W |
 | Undo / Redo | ⌘Z / ⇧⌘Z |
 | Zoom in / out / actual size / fit | ⌘+ / ⌘− / ⌘0 / ⌘9 |
@@ -271,7 +273,7 @@ launch: open **System Settings → Privacy & Security** and click **Open Anyway*
 ## Usage
 
 - Open a file from the welcome window, with ⌘O, by dropping it on the window or the Dock icon. Anything Papyr can read opens as a PDF.
-- Pick a tool from the bar at the bottom or by its key (V, T, M, H, D, S, G, I, R, C, N). **Aa** edits text: click, drag or double-click. **Move Area** (M) marks a box around anything on the page and moves it.
+- Pick a tool from the bar at the bottom or by its key (V, T, M, H, D, S, G, F, I, R, C, N). **Aa** edits text: click, drag or double-click. **Move Area** (M) marks a box around anything on the page and moves it.
 - Save is a button in the toolbar; it asks once whether to overwrite, save a copy next to the file or elsewhere.
 - Drag pages from the sidebar's "Drag pages out" pill into Finder, Mail or any app.
 - Share, Save Reduced Copy, export pages and print live under the toolbar's share button and the File menu.
@@ -295,6 +297,7 @@ testing against real PDFs are described in [docs/DEVELOPMENT.md](docs/DEVELOPMEN
 - Edited text and moved areas cover the original instead of rewriting the content stream; use Redact when content must disappear. A moved area becomes a picture (taken at up to 4096 px), and on photos or patterned backgrounds the cover patch is a single sampled colour.
 - Signatures are visual only; cryptographic (certificate) signing is planned.
 - Redacted pages are flattened images with an OCR text layer.
+- Fill Form on flat pages needs a printed line, box or row of cells with a label; plain blank space and very faint lines are not found. Fill All covers at most 30 pages.
 - Saving very large files is bound by PDFKit's serialisation (about 1 s for 1500 pages).
 - Page tools: Fill and Halve only hide what is cut away (Redact removes it); N-up and Booklet flatten annotations and drop links; Grayscale, Black & White and Invert turn pages into pictures with an invisible text layer; documents over 300 pages get no live preview and Apply cannot be cancelled. Compare, bookmark editing, deskew, colours, flatten, letterhead overlay and poster are available through MCP only (no buttons yet). Scale-to-size keeps link targets at their old coordinates.
 - Verified by self-tests and live use on invented documents; not yet verified on a wide set of real-world files: iWork export through the installed apps and real iCloud placeholders (the latter only simulated).
@@ -305,10 +308,12 @@ testing against real PDFs are described in [docs/DEVELOPMENT.md](docs/DEVELOPMEN
 - **Files**: Papyr reads and writes only the documents you open, drop or save. It never writes over your file without the Save question.
 - **Automation (Apple Events)**: used only to have an installed Pages, Numbers or Keynote export those files to PDF (started hidden). macOS asks the first time.
 - **Spotlight**: the PDF Library asks Spotlight's index for PDFs; nothing is indexed by Papyr itself.
+- **Contacts**: only when you click "Use My Contact Card" in Fill Form, to read your own card. macOS asks the first time.
+- **Local Network**: only while the iPhone signature panel is open.
 - **Screen Recording**: only the developer scripts (`scripts/media.sh`) need it, not the app.
 
 Everything stays on your Mac. The app makes no network requests and sends no telemetry. The one exception to staying off the network is a short-lived local server for signing on an iPhone: it runs only while the iPhone panel is open (at most five minutes, one signature). Imported HTML is made self-contained first, so its remote images, stylesheets and frames are never fetched.
-The only stored data are your settings (user defaults) and the saved signatures, the library's list and the draft of a document you are writing in `~/Library/Application Support/Papyr`.
+The only stored data are your settings (user defaults) and the saved signatures, the details you entered for Fill Form (readable only by your user account), the library's list and the draft of a document you are writing in `~/Library/Application Support/Papyr`.
 
 ## AI-assisted development
 

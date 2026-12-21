@@ -40,7 +40,7 @@ struct ContentView: View {
                 if let p = ws.ocrProgress { OCRChip(done: p.done, total: p.total).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(12).transition(.opacity) }
                 if let busy = ws.busy { busyOverlay(busy) }
                 if let toast = ws.toast {
-                    Text(toast).padding(.horizontal, 16).padding(.vertical, 9).glassEffect(.regular, in: .capsule)
+                    Text(toast).padding(.horizontal, 16).padding(.vertical, 9).panelGlass(in: .capsule)
                         .frame(maxHeight: .infinity, alignment: .top).padding(.top, 12).transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
@@ -136,7 +136,7 @@ struct ContentView: View {
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .glassEffect(.regular, in: .capsule)
+        .panelGlass(in: .capsule)
     }
 
     private func busyOverlay(_ text: String) -> some View {
@@ -144,7 +144,7 @@ struct ContentView: View {
             if let p = ws.progress { ProgressView(value: p).frame(width: 220) } else { ProgressView().controlSize(.small) }
             Text(text).font(.callout)
         }
-        .padding(22).glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .padding(22).panelGlass(in: .rect(cornerRadius: 20))
         .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black.opacity(0.12))
     }
 

@@ -328,15 +328,16 @@ struct GlyphRun {
     private(set) var advance: CGFloat = 0
     private(set) var bounds: CGRect = .zero          // glyph ink relative to the baseline start
 
+    /// Characters the font lacks (symbols, emoji, other scripts) come from the system's fallback fonts.
+    init(_ text: String, substituting font: CTFont, color: NSColor, kern: CGFloat) {
+        self.font = font; self.color = color
+        layOut(text, kern: kern)
+    }
+
     init?(_ text: String, font: CTFont, color: NSColor, kern: CGFloat) {
         self.font = font; self.color = color
         if FontMatcher.covers(font as NSFont, text) {
-            var attrs: [NSAttributedString.Key: Any] = [.font: font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor]
-            if kern != 0 { attrs[.kern] = kern }
-            let l = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
-            line = l
-            advance = CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil))
-            bounds = CTLineGetBoundsWithOptions(l, .useGlyphPathBounds)
+            layOut(text, kern: kern)
             return
         }
         var gs: [CGGlyph] = []
@@ -356,6 +357,15 @@ struct GlyphRun {
             x += adv[i].width + kern
         }
         glyphs = gs; advance = x; bounds = ink.isNull ? .zero : ink
+    }
+
+    private mutating func layOut(_ text: String, kern: CGFloat) {
+        var attrs: [NSAttributedString.Key: Any] = [.font: font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor]
+        if kern != 0 { attrs[.kern] = kern }
+        let l = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+        line = l
+        advance = CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil))
+        bounds = CTLineGetBoundsWithOptions(l, .useGlyphPathBounds)
     }
 
     func draw(in ctx: CGContext, at origin: CGPoint) {
