@@ -289,6 +289,15 @@ final class FormFill: NSObject, NSTextViewDelegate {
     }
 
     /// Tab and Shift-Tab go to the next or previous field.
+    /// Fields with a fixed number of characters take no more than fit (a dotted date may, it loses its dots later).
+    func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString new: String?) -> Bool {
+        guard let new, !new.isEmpty, let (page, index) = editing, let f = fields(on: page)?[index] else { return true }
+        let text = (textView.string as NSString).replacingCharacters(in: range, with: new)
+        if Self.fitted(text, into: f) != nil || text.count <= 10 && text.allSatisfy({ $0.isNumber || $0 == "." }) { return true }
+        NSSound.beep()
+        return false
+    }
+
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.insertTab(_:)) || selector == #selector(NSResponder.insertBacktab(_:)) else { return false }
         step(selector == #selector(NSResponder.insertTab(_:)) ? 1 : -1)

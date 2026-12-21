@@ -4,6 +4,13 @@ import PDFKit
 /// True redaction: affected pages are rebuilt as flat images with black boxes burned in, so the covered
 /// text, vectors and images no longer exist anywhere in the file. Untouched pages are left alone.
 enum Redactor {
+    /// Whether a mark goes through a recognised line. The text is read from the blackened picture, so a line that the
+    /// mark only grazes (closely set lines) holds nothing hidden and stays searchable.
+    static func cuts(_ mark: CGRect, _ line: CGRect) -> Bool {
+        let both = mark.intersection(line)
+        return !both.isNull && both.height > min(mark.height, line.height) * 0.4
+    }
+
     static func marks(on page: PDFPage) -> [PDFAnnotation] {
         page.annotations.filter(Annotate.isRedactionMark)
     }

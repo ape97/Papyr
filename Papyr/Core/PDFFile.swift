@@ -380,7 +380,7 @@ final class PDFFile: ReferenceFileDocument {
             if recognize {
                 lines = await Task.detached(priority: .userInitiated) { OCR.recognize(image, pageSize: size) }.value
                 let boxes = rects.map { PageGeometry.toDisplay($0, on: item.page) }
-                lines.removeAll { l in boxes.contains { $0.intersects(l.rect) } }
+                lines.removeAll { l in boxes.contains { Redactor.cuts($0, l.rect) } }
             }
             if let page = OCR.rasterPage(image: image, size: size, lines: lines) { pairs.append((item.page, page)) }
             progress?(Double(n + 1) / Double(work.count))
@@ -400,7 +400,7 @@ final class PDFFile: ReferenceFileDocument {
             guard let (image, size) = redactionRender(item.page, rects, item.marks, dpi) else { continue }
             var lines = OCR.recognize(image, pageSize: size)
             let boxes = rects.map { PageGeometry.toDisplay($0, on: item.page) }
-            lines.removeAll { l in boxes.contains { $0.intersects(l.rect) } }
+            lines.removeAll { l in boxes.contains { Redactor.cuts($0, l.rect) } }
             if let page = OCR.rasterPage(image: image, size: size, lines: lines) { pairs.append((item.page, page)) }
         }
         let done = replace(pairs, name: "Apply Redactions")

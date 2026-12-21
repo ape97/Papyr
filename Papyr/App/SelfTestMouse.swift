@@ -189,13 +189,13 @@ enum SelfTestMouse {
                 Annotate.style(a, text: "A long sentence that this box has wrapped", font: font, color: .black); page0.addAnnotation(a)
             }
             guard let data = first.dataRepresentation(), let again = PDFDocument(data: data) else { check(false, "mouse1d: reopened"); continue }
-            let c = Rig(again); c.ws.tool = .browse
+            let c = Rig(again); c.ws.tool = .text
             guard let a = c.page.annotations.first(where: { $0.type == "FreeText" }) else { check(false, "mouse1d: box after reopening"); continue }
             let was = a.bounds, at = CGPoint(x: was.midX, y: was.midY)
             c.gesture { c.mouse(at: at, clicks: 1) }; c.gesture { c.mouse(at: at, clicks: 2) }
             guard let e = c.editor else { check(false, "mouse1d: double-click opens the reopened box"); continue }
             e.insertText((a.contents ?? "") + "!", replacementRange: NSRange(location: 0, length: (e.string as NSString).length))
-            c.gesture { c.canvas.window?.makeFirstResponder(c.canvas) }
+            c.gesture { c.canvas.commitEditor() }
             guard let new = c.page.annotations.first(where: { $0.type == "FreeText" }) else { check(false, "mouse1d: box after the edit"); continue }
             let rows = (new.contents ?? "").components(separatedBy: "\n").count
             if wide { check(rows > 1 && new.bounds.width < 130, "mouse1d: wrapped text keeps its width (\(rows) lines, \(new.bounds.width))") }
