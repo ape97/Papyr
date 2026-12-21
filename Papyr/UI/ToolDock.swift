@@ -187,7 +187,7 @@ struct ContextBar: View {
             Button("Date", systemImage: "calendar") { ws.placingDate = true }
                 .help("Place today's date with the next click")
             if ws.placingDate { Text("Click the page to place the date.").font(.callout).foregroundStyle(.secondary) }
-            else if ws.selectedSignature != nil { Text("Click the page to place it.").font(.callout).foregroundStyle(.secondary) }
+            else if ws.selectedSignature != nil || ws.oneTimeSignature != nil { Text("Click the page to place it.").font(.callout).foregroundStyle(.secondary) }
         }
     }
 }

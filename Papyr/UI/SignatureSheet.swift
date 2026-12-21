@@ -4,7 +4,8 @@ import AppKit
 struct SignatureSheet: View {
     @Bindable var ws: Workspace
     @Environment(\.dismiss) private var dismiss
-    @State private var mode = 0
+    @State var mode = 0
+    @State private var phone: CGImage?
     @State private var strokes: [[CGPoint]] = []
     @State private var typed = ""
     @State private var fontName = SignatureStore.scriptFonts.first ?? "Snell Roundhand"
@@ -12,8 +13,8 @@ struct SignatureSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Picker("", selection: $mode) { Text("Draw").tag(0); Text("Type").tag(1); Text("Image").tag(2) }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 260)
+            Picker("", selection: $mode) { Text("Draw").tag(0); Text("Type").tag(1); Text("Image").tag(2); Text("iPhone").tag(3) }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 320)
             Group {
                 switch mode {
                 case 0:
@@ -36,10 +37,15 @@ struct SignatureSheet: View {
                             }
                         }.frame(width: 440, height: 130)
                     }.frame(height: 170)
+                case 3:
+                    PhoneSignatureView(image: $phone)
                 default:
                     VStack(spacing: 10) {
                         if let photo { Image(decorative: photo, scale: 1).resizable().scaledToFit().frame(height: 90) }
-                        Button("Choose Photo or Scan…", systemImage: "photo") { choosePhoto() }
+                        HStack {
+                            Button("Choose Photo or Scan…", systemImage: "photo") { choosePhoto() }
+                            ContinuityImportButton { photo = SignatureStore.image(photo: $0) }.fixedSize()
+                        }
                         Text("White paper becomes transparent.").font(.callout).foregroundStyle(.secondary)
                     }.frame(width: 440, height: 170)
                 }
@@ -48,6 +54,8 @@ struct SignatureSheet: View {
                 if mode == 0 { Button("Clear") { strokes = [] } }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
+                Button("Use Once") { useOnce() }.disabled(!canSave)
+                    .help("Place it with the next click without keeping it")
                 Button("Save and Use") { save() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!canSave)
             }
         }
@@ -55,19 +63,36 @@ struct SignatureSheet: View {
         .frame(width: 490)
     }
 
-    private var canSave: Bool { mode == 0 ? strokes.flatMap { $0 }.count > 3 : mode == 1 ? !typed.isEmpty : photo != nil }
+    private var canSave: Bool {
+        switch mode {
+        case 0: strokes.flatMap { $0 }.count > 3
+        case 1: !typed.isEmpty
+        case 3: phone != nil
+        default: photo != nil
+        }
+    }
 
     private func choosePhoto() {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.image]
         if panel.runModal() == .OK, let url = panel.url, let img = NSImage(contentsOf: url) { photo = SignatureStore.image(photo: img) }
     }
 
-    private func save() {
-        let image: CGImage? = switch mode {
+    private var image: CGImage? {
+        switch mode {
         case 0: SignatureStore.image(strokes: strokes)
         case 1: SignatureStore.image(text: typed, fontName: fontName)
+        case 3: phone
         default: photo
         }
+    }
+
+    /// Kept in memory only, for a signature that must not stay on this Mac.
+    private func useOnce() {
+        if let image { ws.useOnce(image) }
+        dismiss()
+    }
+
+    private func save() {
         if let image, let item = SignatureStore.shared.add(image, label: mode == 1 ? typed : "Signature") {
             ws.selectedSignature = item
             ws.tool = .sign

@@ -91,7 +91,14 @@ final class Workspace {
     var colorOverride: NSColor?
     var detectedStyle: TextStyle?
     var cropAllPages = false
-    var selectedSignature: SavedSignature?
+    var selectedSignature: SavedSignature? { didSet { if selectedSignature != nil { oneTimeSignature = nil } } }
+    /// "Use Once": placed by the next click with the Sign tool, never written to disk.
+    var oneTimeSignature: CGImage?
+    func useOnce(_ image: CGImage) {
+        selectedSignature = nil
+        oneTimeSignature = image
+        tool = .sign
+    }
     /// The Sign bar's "Date" button was pressed: the next click places today's date.
     var placingDate = false
     var sidebarMode: SidebarMode = .pages
