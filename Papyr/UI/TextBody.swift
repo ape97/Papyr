@@ -367,6 +367,8 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
             s.view.setFrameSize(new.size)
             setHoles(s.holes.map { $0.offsetBy(dx: 0, dy: up) }, on: s)
         }
+        // Spare pages are not redrawn below, but the text may grow into them at any time.
+        for s in sheets.dropFirst(count) { for box in [PDFDisplayBox.mediaBox, .cropBox] { s.page.setBounds(CGRect(origin: .zero, size: new.size), for: box) } }
         finish()
     }
 

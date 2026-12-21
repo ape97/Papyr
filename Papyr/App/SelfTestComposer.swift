@@ -465,7 +465,12 @@ enum SelfTestComposer {
         check(r.file.suggestedName?.contains("Zebulon") == true, "redact: a written text names its file")
         let paper: PageTools.Paper = WriteStyle.paper == .letter ? .a4 : .letter
         r.gesture { body.setPaper(paper) }
-        body.saveDraft()
+        r.ws.tool = .write
+        r.gesture { body.setText(NSAttributedString(string: "Zebulon Quist owes nothing.\nSecond line stays." + String(repeating: "\nmore", count: 120))) }
+        let sizes = (0..<r.file.pdf.pageCount).compactMap { r.file.pdf.page(at: $0)?.bounds(for: .mediaBox).size }
+        check(sizes.count > 1 && sizes.allSatisfy { abs($0.width - paper.size.width) < 1 && abs($0.height - paper.size.height) < 1 }, "paper: pages that come while writing have the new size")
+        r.undo()
+        try? await Task.sleep(for: .seconds(1.3))           // the draft is written, nothing is left waiting
         r.ws.tool = .redact
         r.gesture { r.ws.redactSearch("Zebulon Quist") }
         check(r.ws.redactionCount == 1 && r.file.body == nil && !r.ws.tools.contains(.write), "redact: a mark fixes the text")
