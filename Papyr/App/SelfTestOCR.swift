@@ -102,6 +102,44 @@ enum SelfTestOCR {
         for _ in 0..<100 where ka.recognizedPages < 2 { try? await Task.sleep(for: .milliseconds(100)) }
         check(ka.recognizedPages == 2, "ocr: a page added during a pass is read as well (\(ka.recognizedPages))")
 
+        // cancelled while pages are being read: the next pass reads them, the count ends
+        let cdoc = PDFDocument(); for i in 0..<2 { cdoc.insert(scanPage(lines(i), seed: UInt64(16 + i))!, at: i) }
+        let cf = PDFFile(document: cdoc), ca = AutoOCR(file: cf)
+        var cut1 = false, last: (Int, Int)? = (0, 0)
+        ca.onProgress = { p in
+            last = p
+            if p != nil, !cut1 { cut1 = true; Task { ca.cancel(); ca.kick() } }
+        }
+        ca.kick()
+        for _ in 0..<100 where ca.recognizedPages < 2 || last != nil { try? await Task.sleep(for: .milliseconds(100)) }
+        check(cut1 && ca.recognizedPages == 2 && last == nil && ca.startOrder.count > 2, "ocr: pages of a cancelled pass are read by the next (\(ca.recognizedPages), \(ca.startOrder))")
+
+        // deleted while being read, brought back by undo
+        let ddoc = PDFDocument(); for i in 0..<2 { ddoc.insert(scanPage(lines(i), seed: UInt64(18 + i))!, at: i) }
+        let df = PDFFile(document: ddoc), da = AutoOCR(file: df)
+        var gone = false
+        da.onProgress = { if $0 != nil, !gone { gone = true; df.delete([ddoc.page(at: 0)!]) } }
+        await da.drain()
+        df.history.undo()
+        await da.drain()
+        check(ddoc.pageCount == 2 && (0..<2).allSatisfy { OCR.hasText(ddoc.page(at: $0)!) }, "ocr: a page deleted meanwhile is read once it is back")
+
+        // bookmarks edited before the swap: undo and redo name the pages now in the document
+        let bdoc = PDFDocument(); for i in 0..<2 { bdoc.insert(scanPage(lines(i), seed: UInt64(40 + i))!, at: i) }
+        let bf = PDFFile(document: bdoc)
+        bf.history.groupsByEvent = false
+        typealias Entry = PageTools.OutlineEntry
+        for t in ["One", "Two"] {
+            bf.history.beginUndoGrouping()
+            try? bf.applyOutline([Entry(title: t, page: 1)])
+            bf.history.endUndoGrouping()
+        }
+        await AutoOCR(file: bf).drain()
+        func entry(_ t: String) -> Bool { bdoc.outlineRoot?.child(at: 0)?.label == t && bdoc.outlineRoot?.child(at: 0)?.destination?.page === bdoc.page(at: 1) }
+        check(OCR.hasText(bdoc.page(at: 1)!) && entry("Two"), "ocr: bookmarks follow the swap")
+        bf.history.undo(); check(entry("One"), "ocr: undone bookmarks name the present pages")
+        bf.history.redo(); check(entry("Two"), "ocr: redone bookmarks too")
+
         // an open editor holds the swap back until it is closed
         let edoc = PDFDocument(); edoc.insert(scanPage(lines(0), seed: 15)!, at: 0)
         let ef = PDFFile(document: edoc), ea = AutoOCR(file: ef), typing = edoc.page(at: 0)!
@@ -136,8 +174,16 @@ enum SelfTestOCR {
         view.frame = CGRect(x: 0, y: 0, width: 700, height: 800)
         view.layoutDocumentView()
         if let p = wdoc.page(at: 2) { view.go(to: p); ws.currentPage = 2 }
+        let dragged = wdoc.page(at: 1)!
+        ws.selectedPages = [ObjectIdentifier(dragged), ObjectIdentifier(wdoc.page(at: 3)!)]
+        ws.sizeHint = SizeMatch.Suggestion(pages: [wdoc.page(at: 3)!], target: .paper(.a4), label: "A4", images: false)
         ws.startAutoOCR()
         await ws.autoOCR?.drain()
+        check(wdoc.page(at: 1) !== dragged && ws.selectedIndices == [1, 3], "ocr: the page selection survives the swap (\(ws.selectedIndices))")
+        check(ws.sizeHint.map { SizeMatch.options($0, in: wdoc).pages } == [3], "ocr: the size offer still knows its page")
+        let out = try? DragOut.fileForPages(file: wf, pages: [dragged])
+        check(out.flatMap { PDFDocument(url: $0) }?.pageCount == 1, "ocr: a page replaced during a drag still comes out")
+        if let out { try? FileManager.default.removeItem(at: out.deletingLastPathComponent()) }
         check(ws.autoOCR?.recognizedPages == 4 && ws.ocrProgress == nil && !ws.dirty && !wf.isDirty, "ocr: workspace pass finishes, chip cleared, not dirty")
         check(view.currentPage.map { wf.pdf.index(for: $0) } == 2, "ocr: reader stays on the same page after swaps")
         ws.stopAutoOCR()

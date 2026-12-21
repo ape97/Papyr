@@ -18,6 +18,17 @@ enum PageLinks {
         for i in 0..<item.numberOfChildren { retarget(outline: item.child(at: i), map) }
     }
 
+    /// The pages the entries below `item` name, each once.
+    static func targets(_ item: PDFOutline?) -> [PDFPage] {
+        var seen = Set<ObjectIdentifier>(), out: [PDFPage] = []
+        func walk(_ o: PDFOutline) {
+            if let p = target(of: o)?.page, seen.insert(ObjectIdentifier(p)).inserted { out.append(p) }
+            for i in 0..<o.numberOfChildren { if let c = o.child(at: i) { walk(c) } }
+        }
+        if let item { walk(item) }
+        return out
+    }
+
     /// Re-points link annotations in place.
     static func retarget(links: [PDFAnnotation], _ map: (PDFPage) -> PDFPage?) {
         for a in links {

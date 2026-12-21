@@ -109,7 +109,7 @@ enum PageScope: String, CaseIterable, Identifiable {
 enum SizeMatch {
     /// A chip offer: resize `pages` to `target` (orientation auto, fit).
     struct Suggestion {
-        let pages: [PDFPage]
+        var pages: [PDFPage]
         let target: PageTools.ResizeOptions.Target
         /// "A4" or "210 × 420 mm".
         let label: String

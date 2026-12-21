@@ -90,7 +90,7 @@ final class AutoOCR {
             var inflight = 0
             while !Task.isCancelled {
                 while inflight < Self.maxConcurrent, Self.enabled, !isPaused(), let page = await nextPage() {
-                    guard let ref = page.pageRef else { continue }
+                    guard let ref = page.pageRef else { finished += 1; continue }
                     let size = PageGeometry.displaySize(page)
                     let wrapped = Result(page: page, ref: ref, size: size, box: ref.getBoxRect(.mediaBox), crop: page.bounds(for: .cropBox), toDisplay: page.transform(for: .cropBox), rotation: page.rotation, data: nil)
                     startOrder.append(file.pdf.index(for: page))
@@ -116,7 +116,8 @@ final class AutoOCR {
                 publish()
             }
             group.cancelAll()
-            while await group.next() != nil {}
+            // Results of a cancelled pass are dropped; those pages are read again by the next one.
+            while let r = await group.next() { handled.remove(ObjectIdentifier(r.page)); total -= 1 }
         }
     }
 
@@ -136,6 +137,7 @@ final class AutoOCR {
         new.rotation = r.page.rotation
         if r.box != r.crop { new.setBounds(r.crop, for: .cropBox) }
         if swap(r.page, new) { recognizedPages += 1 }
+        else if file.pdf.index(for: r.page) == NSNotFound { handled.remove(id) }   // deleted meanwhile; undo may bring it back
     }
 
     /// Nearest page that still needs recognition: visible page, then forward/backward neighbours.
