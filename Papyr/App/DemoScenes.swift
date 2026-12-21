@@ -24,6 +24,7 @@ enum DemoScenes {
         case "redact-save": try await redactSave()
         case "library": try await library()
         case "compose": try await compose()
+        case "wlook": try await wlook()
         case "protect": try await protect()
         case "tools": try await toolsScene()
         default: throw Timeout(what: "unknown scene \(name)")
@@ -388,6 +389,77 @@ enum DemoScenes {
         await type("Acme Picnic\n", into: text.view, rec)
         text.setFont { _ in NSFont(name: "Georgia", size: 14) ?? .systemFont(ofSize: 14) }
         await type("Saturday at noon by the lake. Bring a blanket; we bring the anvil-shaped cake.\n", into: text.view, rec)
+    }
+
+    static func wlook() async throws {
+        let (w, ws) = try await newDocument()
+        let dir = Demo.out
+        func snap(_ n: String) async { await DemoRecorder.settle(0.7); await shotTo(w, dir.appendingPathComponent(n + ".png")) }
+        print("demo: responder \(Swift.type(of: w.firstResponder!)) view \(w.firstResponder === ws.body!.view)")
+        await snap("1-empty")
+        await writeInvitation(ws, nil)
+        let t = ws.body!
+        for _ in 0..<14 { t.view.insertText("The quick brown fox jumps over the lazy dog while the anvil waits by the lake. ", replacementRange: t.view.selectedRange()) }
+        t.view.insertText("\n", replacementRange: t.view.selectedRange())
+        t.toggleList(on: true)
+        t.view.insertText("Bread", replacementRange: t.view.selectedRange()); t.view.insertNewline(nil)
+        t.view.insertText("Cheese and a longer line that has to wrap around so the hanging indent of the list can be seen here", replacementRange: t.view.selectedRange()); t.view.insertNewline(nil)
+        t.view.insertText("Anvil", replacementRange: t.view.selectedRange())
+        await snap("2-text")
+        let img = NSImage(size: NSSize(width: 300, height: 200), flipped: false) { r in NSGradient(starting: .systemTeal, ending: .systemIndigo)!.draw(in: r, angle: 40); return true }
+        ws.canvas!.placeImage(img, at: CGPoint(x: 420, y: 640), on: ws.canvas!.document!.page(at: 0)!)
+        await snap("3-picture")
+        ws.canvas!.scaleFactor = 1.9
+        await snap("4-zoom")
+        ws.tool = .browse
+        await snap("5-zoom-select")
+        ws.canvas!.autoScales = true
+        await snap("6-select")
+        ws.tool = .write
+        w.setFrame(NSRect(x: w.frame.minX, y: w.frame.minY, width: 760, height: 600), display: true)
+        await snap("7-narrow")
+        ws.tool = .browse
+        await snap("8-narrow-select")
+        func tiles(_ t: String, _ cv: CanvasView) {
+            var out: [String] = []
+            func walk(_ l: CALayer) { if NSStringFromClass(Swift.type(of: l)).hasSuffix("LayerTile") { let f = l.convert(l.bounds, to: cv.documentView!.layer!); out.append("\(ObjectIdentifier(l).hashValue % 100000) bo\(l.bounds.origin) cr\(l.contentsRect) g\(l.contentsGravity.rawValue) \(CATransform3DIsIdentity(l.transform)) \(f.minX),\(f.minY) \(f.width)x\(f.height) b\(l.bounds.width)x\(l.bounds.height) c\(l.contentsScale)") }; l.sublayers?.forEach(walk) }
+            walk(cv.documentView!.layer!); print("demo: tiles \(t) \(cv.scaleFactor) \(cv.documentView!.frame) \(cv.convert(CGPoint.zero, from: cv.document!.page(at: 0)!)) bp\(cv.pageBreakMargins)\n" + out.prefix(2).joined(separator: "\n"))
+        }
+        tiles("before", ws.canvas!); ws.canvas!.visiblePages.forEach { ws.canvas!.annotationsChanged(on: $0) }; await DemoRecorder.settle(0.5); await snap("8d-annot"); tiles("annot", ws.canvas!)
+        ws.canvas!.scaleFactor = ws.canvas!.scaleFactor * 1.01; await DemoRecorder.settle(0.5); ws.canvas!.autoScales = true; await DemoRecorder.settle(0.5); await snap("8d-again"); tiles("rescaled", ws.canvas!); ws.tool = .write; await DemoRecorder.settle(0.5); ws.tool = .browse; await snap("8f-toggle"); tiles("toggle", ws.canvas!); w.setContentSize(NSSize(width: 761, height: w.contentLayoutRect.height)); w.setContentSize(NSSize(width: 760, height: w.contentLayoutRect.height)); await DemoRecorder.settle(0.7); tiles("after", ws.canvas!); await snap("8e-resized")
+        let c = ws.canvas!, d = c.document
+        c.document = nil; c.document = d; c.autoScales = true
+        await snap("8b-fresh"); tiles("fresh", c)
+        let u = Demo.docsFolder.appendingPathComponent("plain.pdf"); print("demo: plain", u.path)
+        do { try ws.file.saveData().write(to: u) } catch { print("demo: \(error)") }
+        Demo.docs["plain"] = u
+        let (pw, pws) = try await openDoc("plain")
+        await DemoRecorder.settle(0.7)
+        pws.canvas!.scaleFactor = 1.9; await DemoRecorder.settle(0.7)
+        pws.canvas!.autoScales = true; await DemoRecorder.settle(0.7)
+        pw.setFrame(NSRect(x: w.frame.minX, y: w.frame.minY, width: 760, height: 600), display: true)
+        await DemoRecorder.settle(0.7)
+        await shotTo(pw, dir.appendingPathComponent("8c-plain.png"))
+        tiles("plain", pws.canvas!); pw.close()
+        NSDocumentController.shared.newDocument(nil)
+        let other = try await wait("second") { Workspace.registry.allObjects.first { $0.body != nil && $0.canvas?.window != nil && $0.canvas !== ws.canvas } }
+        await DemoRecorder.settle(1)
+        print("demo: second tool \(other.tool) text '\(other.body!.storage.string)' dirty \(other.dirty) undo \(other.file.history.canUndo) opened body \(pws.body == nil)")
+        other.body!.view.insertText("Second letter", replacementRange: other.body!.view.selectedRange())
+        await DemoRecorder.settle(3)
+        print("demo: drafts", (try? FileManager.default.contentsOfDirectory(atPath: ComposerDraft.standard.path))?.filter { $0.hasPrefix("draft") }.sorted() ?? [], ComposerDraft.standard.path.contains("build/media"))
+        await shotTo(other.canvas!.window!, dir.appendingPathComponent("10-second.png"))
+        ws.displayMode = .singlePage
+        ws.tool = .write
+        for _ in 0..<90 { t.view.insertText("Another sentence that fills the page until the next one begins. ", replacementRange: t.view.selectedRange()) }
+        await snap("9-single-page")
+        print("demo: page \(ws.currentPage + 1) of \(ws.file.pdf.pageCount), responder is page \(t.pages.firstIndex { t.view(for: $0) === w.firstResponder } ?? -1)")
+        print("demo: tools \(ws.tools.count) name \(ws.file.suggestedName ?? "-") title \(w.title)")
+    }
+
+    static func shotTo(_ w: NSWindow, _ url: URL) async {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", url.path]
+        try? p.run(); p.waitUntilExit()
     }
 
     static func compose() async throws {

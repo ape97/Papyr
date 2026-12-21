@@ -18,6 +18,7 @@ struct ToolDock: View {
                     ViewThatFits(in: .horizontal) { palette(38); palette(33); palette(28) }
                         .panelGlass(in: .rect(cornerRadius: 18))
                         .glassEffectID("tools", in: glass)
+                        .padding(.horizontal, ws.hasBody ? 46 : 0)          // one button more: clear of the page number
                 }
             }
         }

@@ -120,7 +120,10 @@ final class CanvasView: PDFView {
     /// Draws the visible page content again (PDFKit has no public way; its page tiles are plain layers).
     func redrawPages() {
         func walk(_ l: CALayer) {
-            if NSStringFromClass(type(of: l)).hasSuffix("LayerTile") { l.setNeedsDisplay() }
+            if NSStringFromClass(type(of: l)).hasSuffix("LayerTile") {
+                l.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)   // PDFKit's own drawing has a margin to cut off, this has none
+                l.setNeedsDisplay()
+            }
             l.sublayers?.forEach(walk)
         }
         if let root = documentView?.layer { walk(root) }

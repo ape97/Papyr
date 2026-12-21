@@ -49,7 +49,7 @@ extension TextBody {
             view.didChangeText()
         }
         view.typingAttributes = change(view.typingAttributes)
-        onSelect()
+        styleChanged()
         focus()
     }
 
@@ -88,7 +88,7 @@ extension TextBody {
             view.didChangeText()
         }
         view.typingAttributes = style(view.typingAttributes)
-        onSelect()
+        styleChanged()
         focus()
     }
 
@@ -120,7 +120,7 @@ extension TextBody {
         view.setSelectedRange(old.length == 0 ? NSRange(location: min(max(old.location + text.length - r.length, r.location), max(end, r.location)), length: 0)
                                               : NSRange(location: r.location, length: text.length))
         view.typingAttributes = style(view.typingAttributes)
-        onSelect()
+        styleChanged()
         focus()
     }
 

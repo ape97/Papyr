@@ -175,12 +175,9 @@ final class Workspace {
 
     init(file: PDFFile) {
         self.file = file
-        if let body {
+        if body != nil {
             hasBody = true
             tool = .write
-            body.onEdit = { [weak self] in self?.textEdited() }
-            body.onSelect = { [weak self] in self?.refreshWriteStyle() }
-            body.onEscape = { [weak self] in self?.tool = .browse }
             dirty = file.isDirty
         }
         // Snapshot hook for scripts/shot.sh: start with a given tool (PAPYR_TOOL=redact).
@@ -324,7 +321,7 @@ final class Workspace {
     }
 
     /// A key was typed: only what must follow at once; thumbnails wait for a pause.
-    private func textEdited() {
+    func textEdited() {
         dirty = file.isDirty
         refreshUndo()
         refreshWriteStyle()
@@ -336,7 +333,7 @@ final class Workspace {
         }
     }
 
-    private func refreshWriteStyle() {
+    func refreshWriteStyle() {
         guard let body else { return }
         let now = WriteStyle(body.view)
         if now != writeStyle { writeStyle = now }
