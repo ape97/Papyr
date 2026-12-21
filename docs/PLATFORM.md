@@ -9,7 +9,8 @@ Append new lines at the bottom and keep the format exactly.
   AES-256 itself, `Core/PDFEncryptor.swift`), and stamps annotations with the account's full name (scrubbed on save).
 - **Private PDFKit layer names** used only to render annotations sharply on Retina displays (`CanvasView.sharpenAnnotationLayers`):
   the layer class `PDFPageLayerAnnotationEffect` and the notification `PDFPageDrawingComplete`, looked up by string at run time.
-  If Apple renames them, annotations fall back to PDFKit's lower resolution; nothing else breaks.
+  The Write tool draws page tiles again through layers whose class name ends in `LayerTile` (`CanvasView.redrawPages`); if that name
+  changes, a page may show its text twice or not at all after switching the tool until it is scrolled or zoomed. If Apple renames the annotation layers, annotations fall back to PDFKit's lower resolution; nothing else breaks.
 - **Vision** (`VNRecognizeTextRequest`) for OCR, **Core Graphics / Core Text** for text fitting and redaction burn-in.
 - **System text importers** (`NSAttributedString` with Word, ODT, RTF, HTML) and the installed iWork apps (Pages, Numbers,
   Keynote, started hidden) for those formats; Ghostscript (`gs`) when present for PostScript/EPS.

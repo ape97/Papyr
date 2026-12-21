@@ -53,6 +53,7 @@ The app binary understands a few environment variables used by the scripts:
 - `PAPYR_BENCH=1` runs the benchmark; `PAPYR_TOOL=<tool>` starts a window with a tool preselected (handy for manual screenshots).
 - `PAPYR_LIBRARY` redirects the library to a scratch folder; `PAPYR_SIGNATURES_DIR` does the same for signatures in `papyr-mcp` only. To keep the app away from your own signatures and details, start it with `CFFIXED_USER_HOME=<scratch folder>`.
 - `PAPYR_SHOTS=<dir>` (existing folder) makes the `bars`, `forms`, `geometry` and `redact` self-tests keep pictures for a look by eye. `PAPYR_ONSCREEN=1` puts the window of the `speed` self-test on the screen, where PDFKit really draws.
+- `PAPYR_WRITE_SHOTS=<dir>` makes the `composer` self-test keep PNGs of the written pages.
 - `PAPYR_PHONE_SHOTS=<dir>` (existing folder) makes the `phone` self-test keep PNGs of the iPhone page, the received signature and the signature sheet.
 
 ## Testing against real PDFs
@@ -75,6 +76,13 @@ Builds are ad-hoc signed, so no developer account is needed. To sign with your o
   one burn-in step: pending redactions are applied and metadata is scrubbed.
 - **Text editing**: `LineFitter` reads the text runs of a line, `FontMatcher` maps the embedded font to an installed family,
   `Annotate.lineEdit` places a patch in the sampled paper colour and the new text on the original baseline.
+- **Writing**: a new document is an ordinary `PDFFile` with a `TextBody`: one TextKit 1 storage and layout manager, one text container and
+  `WriteTextView` per page. With the Write tool the text views lie on the PDF pages, and the pages (`VeiledPage`) draw no text of their own; leaving the
+  tool, saving, searching or exporting draws the changed pages again (`settle`, `finish`). Placed pictures are annotations marked `wrapsText`
+  and become exclusion paths. Text and page edits share one undo history. Changes the text cannot follow (such as deleting a written page) fix it as page content.
+  `ComposerDraft` keeps one draft per unsaved new document. The pure page model without UI types is `Core/PageBody.swift`.
+- **Dragging objects**: `CanvasOverlay` moves a picture of the object as a layer; the annotation changes only on the drop. `AlignmentGuides` collects
+  the lines to catch on once per drag.
 - **OCR**: `AutoOCR` recognises pages without text in the background after opening and swaps in the text layer without losing outline or links.
 
 ## Contributing

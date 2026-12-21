@@ -109,10 +109,11 @@ Save with an AES-256 password, and edit or strip title, author, keywords and hid
 
 <p align="center">
   <img src="docs/gifs/library.gif" alt="PDF Library window with recent files, folders and a sortable list" width="49%">
-  <img src="docs/gifs/compose.gif" alt="Writing a short text and turning it into a PDF" width="49%">
+  <img src="docs/gifs/compose.gif" alt="Writing a letter in a new document" width="49%">
 </p>
 
-The library lists every PDF on the Mac from Spotlight's index. **Write** turns a few lines of text into a PDF.
+The library lists every PDF on the Mac from Spotlight's index. **New Document** opens an empty page to write on: text flows from page to page and
+around the pictures you place, and every other tool works on it, too.
 
 <sub>The animations and screenshots are rendered by the app itself from invented sample documents (`scripts/media.sh`); nothing on a real Mac is recorded.</sub>
 
@@ -124,8 +125,14 @@ The library lists every PDF on the Mac from Spotlight's index. **Write** turns a
 - Search with highlighted matches and a match navigator; scans are recognised in the background so search works there too.
 - PDF Library: all PDFs from Spotlight's index, recently opened or added, by folder, sortable, with previews.
 
+**Writing**
+- New Document opens a normal window with the Write tool: fonts, sizes, colour, alignment, bulleted lists, A4 or Letter and more; pages are added as you type. Text files (RTF, Word, HTML, plain text) can be loaded into it.
+- Pictures: choose, paste or drop them; the text flows around them. Move, resize or delete them without leaving the Write tool.
+- Unsaved new documents are kept as drafts and continue where you stopped. Once a file is saved and opened again, its text is page text like in any other PDF.
+
 **Editing**
-- Text: click a line to pick it (font, size and colour are detected), double-click to retype, drag to move, Option-drag to copy, resize by the corner. Click empty space to add text in the nearest text's font.
+- Alignment guides: a moved or resized object catches on the middle of the page, the text margins of a new document and the edges and middles of other objects; hold ⌘ to move freely.
+- Text: click a line to pick it (font, size and colour are detected), double-click to retype (text boxes also with the Select tool), drag to move, Option-drag to copy, resize by the corner. Click empty space to add text in the nearest text's font.
 - Move Area: drag a box around text, pictures or graphics, then drag it where it belongs; resize by the corner, Option-drag to copy, arrow keys to nudge, Undo as always.
 - Markup: highlight, underline, strikethrough, freehand, shapes and arrows (filled or outlined), notes, pictures.
 - Forms: fill text fields, checkboxes, radio buttons and pop-ups with any tool.
@@ -178,6 +185,8 @@ Limits: the original text **stays in the file** under the patch (copy, search an
 | Action | Keys |
 |---|---|
 | Tools: Select, Text, Move Area, Highlight, Draw, Shapes, Sign, Fill Form, Image, Redact, Crop, Note | V, T, M, H, D, S, G, F, I, R, C, N |
+| Write (new documents, from another tool) | W |
+| Move an object without alignment guides | hold ⌘ |
 | Save… / Close | ⌘S / ⌘W |
 | Undo / Redo | ⌘Z / ⇧⌘Z |
 | Zoom in / out / actual size / fit | ⌘+ / ⌘− / ⌘0 / ⌘9 |
@@ -313,7 +322,7 @@ testing against real PDFs are described in [docs/DEVELOPMENT.md](docs/DEVELOPMEN
 - **Screen Recording**: only the developer scripts (`scripts/media.sh`) need it, not the app.
 
 Everything stays on your Mac. The app makes no network requests and sends no telemetry. The one exception to staying off the network is a short-lived local server for signing on an iPhone: it runs only while the iPhone panel is open (at most five minutes, one signature). Imported HTML is made self-contained first, so its remote images, stylesheets and frames are never fetched.
-The only stored data are your settings (user defaults) and the saved signatures, the details you entered for Fill Form (readable only by your user account), the library's list and the draft of a document you are writing in `~/Library/Application Support/Papyr`.
+The only stored data are your settings (user defaults) and the saved signatures, the details you entered for Fill Form (readable only by your user account), the library's list and a draft of every new document not saved yet (its text and placed objects, readable only by your user account) in `~/Library/Application Support/Papyr`.
 
 ## AI-assisted development
 
