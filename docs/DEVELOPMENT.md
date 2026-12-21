@@ -52,6 +52,7 @@ The app binary understands a few environment variables used by the scripts:
 - `PAPYR_DEMO=<scene>` plays a scripted README scene on invented documents; `PAPYR_DEMO_OUT`, `PAPYR_APPEARANCE` and `PAPYR_DEMO_WIDTH` configure it. `PAPYR_DEMO_HOME` and `PAPYR_DEMO_TIMEOUT` are read by `scripts/demo-run.sh` (isolated home, run timeout), not by the app.
 - `PAPYR_BENCH=1` runs the benchmark; `PAPYR_TOOL=<tool>` starts a window with a tool preselected (handy for manual screenshots).
 - `PAPYR_LIBRARY`, `PAPYR_SIGNATURES_DIR` redirect library and signature storage to scratch folders.
+- `PAPYR_PHONE_SHOTS=<dir>` (existing folder) makes the `phone` self-test keep PNGs of the iPhone page, the received signature and the signature sheet.
 
 ## Testing against real PDFs
 

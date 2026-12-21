@@ -6,24 +6,43 @@ import SystemConfiguration
 import CoreImage.CIFilterBuiltins
 
 /// One-time web server for signing on an iPhone: serves the signing page under a random token and takes one
-/// encrypted set of strokes back. The key travels only in the URL fragment (the QR code). Runs on the main queue.
+/// encrypted set of strokes back. The key travels only in the URL fragment (the QR code). Listening in reveals
+/// nothing of the signature; the page itself comes over plain http, so an active attacker on the same network could
+/// change it. Runs on the main queue.
 final class PhoneSignatureServer: @unchecked Sendable {
     static let maxHeader = 16 * 1024, maxBody = 1 << 20, maxPoints = 50_000, maxConnections = 6
+    /// A connection that has not asked with the token gets `idle` seconds, any other `timeout`.
     static let timeout: TimeInterval = 20
+
+    private struct Client {
+        let connection: NWConnection
+        var trusted = false
+    }
 
     let token = PhoneSignatureServer.random(16)
     let key = SymmetricKey(size: .bits256)
     private let host: String
+    private let lifetime, idle: TimeInterval
+    private let onExpired: () -> Void
+    private var expiry: DispatchWorkItem?
     private let onStrokes: ([[CGPoint]]) -> Void
     private var listener: NWListener?
-    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    /// Oldest first.
+    private var clients: [Client] = []
     private var used = false
     private(set) var url: URL?
 
-    init(host: String, onStrokes: @escaping ([[CGPoint]]) -> Void) {
+    /// After `lifetime` the server closes itself and calls `onExpired`.
+    init(host: String, lifetime: TimeInterval = 300, idle: TimeInterval = 5, onExpired: @escaping () -> Void = {},
+         onStrokes: @escaping ([[CGPoint]]) -> Void) {
         self.host = host
+        self.lifetime = lifetime
+        self.idle = idle
+        self.onExpired = onExpired
         self.onStrokes = onStrokes
     }
+
+    var isListening: Bool { listener != nil }
 
     deinit { stop() }
 
@@ -39,6 +58,7 @@ final class PhoneSignatureServer: @unchecked Sendable {
             case .ready:
                 let fragment = key.withUnsafeBytes { Self.base64URL(Data($0)) }
                 url = listener.port.flatMap { URL(string: "http://\(self.host):\($0.rawValue)/s/\(self.token)#\(fragment)") }
+                expire(after: lifetime)
                 ready(url)
             case .failed: stop(); ready(nil)
             default: break
@@ -49,30 +69,58 @@ final class PhoneSignatureServer: @unchecked Sendable {
     }
 
     func stop() {
+        expiry?.cancel(); expiry = nil
         listener?.cancel(); listener = nil
-        connections.values.forEach { $0.cancel() }
-        connections = [:]
+        clients.forEach { $0.connection.cancel() }
+        clients = []
+    }
+
+    private func expire(after seconds: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in
+            self?.stop()
+            self?.onExpired()
+        }
+        expiry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     private func accept(_ connection: NWConnection) {
-        guard connections.count < Self.maxConnections, !used else { return connection.cancel() }
-        let id = ObjectIdentifier(connection)
-        connections[id] = connection
-        connection.stateUpdateHandler = { [weak self] state in
+        guard !used else { return connection.cancel() }
+        // When full, the oldest connection without the token makes room, so idle ones cannot lock the phone out.
+        if clients.count >= Self.maxConnections { drop(clients[clients.firstIndex { !$0.trusted } ?? 0].connection) }
+        clients.append(Client(connection: connection))
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let connection else { return }
             switch state {
-            case .failed, .cancelled: self?.connections[id] = nil
+            case .failed, .cancelled: self?.drop(connection)
             default: break
             }
         }
         connection.start(queue: .main)
+        DispatchQueue.main.asyncAfter(deadline: .now() + idle) { [weak self, weak connection] in
+            guard let self, let connection, clients.contains(where: { $0.connection === connection && !$0.trusted }) else { return }
+            drop(connection)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.timeout) { [weak connection] in connection?.cancel() }
         receive(connection, Data())
+    }
+
+    private func drop(_ connection: NWConnection) {
+        clients.removeAll { $0.connection === connection }
+        connection.cancel()
+    }
+
+    private func trust(_ connection: NWConnection, _ request: Data) {
+        guard ["GET", "POST"].contains(where: { request.starts(with: Data("\($0) /s/\(token) ".utf8)) }),
+              let i = clients.firstIndex(where: { $0.connection === connection }) else { return }
+        clients[i].trusted = true
     }
 
     private func receive(_ connection: NWConnection, _ buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, done, error in
             guard let self else { return connection.cancel() }
             let buffer = buffer + (data ?? Data())
+            trust(connection, buffer)
             if let reply = respond(to: buffer) {
                 connection.send(content: reply, contentContext: .finalMessage, isComplete: true,
                                 completion: .contentProcessed { _ in connection.cancel() })
@@ -102,6 +150,7 @@ final class PhoneSignatureServer: @unchecked Sendable {
               let plain = try? ChaChaPoly.open(box, using: key),
               let strokes = Self.strokes(from: plain) else { return Self.reply("400 Bad Request") }
         used = true
+        expiry?.cancel(); expiry = nil
         listener?.cancel(); listener = nil
         onStrokes(strokes)
         return Self.reply("200 OK")
@@ -187,13 +236,16 @@ final class PhoneSignatureServer: @unchecked Sendable {
 struct PhoneSignatureView: View {
     /// Where the server listens; the self-test stays on loopback.
     static var address = PhoneSignatureServer.lanAddress
+    /// Lets the self-test see the server a view starts.
+    static var started: ((PhoneSignatureServer) -> Void)?
     @Binding var image: CGImage?
     @State private var server: PhoneSignatureServer?
     @State private var code: CGImage?
-    @State private var problem: String?
+    @State private var problem: (text: String, symbol: String)?
 
     var body: some View {
-        Group {
+        // A stable container: onAppear and onDisappear belong to the view, not to whichever branch is showing.
+        ZStack {
             if let image {
                 VStack(spacing: 12) {
                     Image(decorative: image, scale: 1).resizable().scaledToFit().padding(12)
@@ -203,8 +255,8 @@ struct PhoneSignatureView: View {
                 }
             } else if let problem {
                 VStack(spacing: 10) {
-                    Image(systemName: "wifi.slash").font(.largeTitle).foregroundStyle(.secondary)
-                    Text(problem).foregroundStyle(.secondary)
+                    Image(systemName: problem.symbol).font(.largeTitle).foregroundStyle(.secondary)
+                    Text(problem.text).foregroundStyle(.secondary)
                     Button("Try Again") { start() }
                 }
             } else {
@@ -236,14 +288,18 @@ struct PhoneSignatureView: View {
         stop()
         problem = nil
         guard let host = Self.address() else {
-            problem = String(localized: "No Wi-Fi or Ethernet connection found.")
+            problem = (String(localized: "No Wi-Fi or Ethernet connection found."), "wifi.slash")
             return
         }
-        let server = PhoneSignatureServer(host: host) { strokes in image = SignatureStore.image(strokes: strokes) }
+        let server = PhoneSignatureServer(host: host, onExpired: {
+            stop()
+            problem = (String(localized: "The code has expired."), "clock")
+        }) { strokes in image = SignatureStore.image(strokes: strokes) }
         self.server = server
+        Self.started?(server)
         server.start { url in
             if let url { code = PhoneSignatureServer.qrCode(url.absoluteString) }
-            else { problem = String(localized: "The connection for the iPhone could not be opened.") }
+            else { problem = (String(localized: "The connection for the iPhone could not be opened."), "wifi.slash") }
         }
     }
 

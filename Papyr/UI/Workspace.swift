@@ -80,7 +80,13 @@ final class Workspace {
     var file: PDFFile
     weak var canvas: CanvasView?
 
-    var tool: Tool = .browse { didSet { if tool != oldValue { canvas?.toolChanged() } } }
+    var tool: Tool = .browse {
+        didSet {
+            guard tool != oldValue else { return }
+            if tool != .sign { oneTimeSignature = nil }
+            canvas?.toolChanged()
+        }
+    }
     var markup: MarkupKind = .highlight
     var shape: Shape = .rectangle
     var shapeFill = false
@@ -92,7 +98,7 @@ final class Workspace {
     var detectedStyle: TextStyle?
     var cropAllPages = false
     var selectedSignature: SavedSignature? { didSet { if selectedSignature != nil { oneTimeSignature = nil } } }
-    /// "Use Once": placed by the next click with the Sign tool, never written to disk.
+    /// "Use Once": placed by the next click with the Sign tool, dropped on leaving it, never written to disk.
     var oneTimeSignature: CGImage?
     func useOnce(_ image: CGImage) {
         selectedSignature = nil

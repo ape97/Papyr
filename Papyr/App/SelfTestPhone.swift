@@ -13,18 +13,22 @@ enum SelfTestPhone {
 
     static func run(_ check: Check) async {
         await protocolRules(check)
+        await limits(check)
         await page(check)
         payloads(check)
         useOnce(check)
+        click(check)
         await sheet(check)
+        await view(check)
     }
 
     static func workspace() -> Workspace { Workspace(file: PDFFile(document: SelfTest.makeSamplePDF())) }
 
     final class Received { var strokes: [[[CGPoint]]] = [] }
 
-    static func server(_ got: Received) async -> (PhoneSignatureServer, URL?) {
-        let server = PhoneSignatureServer(host: "127.0.0.1") { got.strokes.append($0) }
+    static func server(_ got: Received, lifetime: TimeInterval = 300, idle: TimeInterval = 5,
+                       expired: @escaping () -> Void = {}) async -> (PhoneSignatureServer, URL?) {
+        let server = PhoneSignatureServer(host: "127.0.0.1", lifetime: lifetime, idle: idle, onExpired: expired) { got.strokes.append($0) }
         let url: URL? = await withCheckedContinuation { c in
             var done = false
             server.start { url in if !done { done = true; c.resume(returning: url) } }
@@ -32,32 +36,67 @@ enum SelfTestPhone {
         return (server, url)
     }
 
-    /// Sends raw bytes and returns everything until the server closes; "" when the connection is refused.
-    static func exchange(_ url: URL, _ bytes: Data) async -> String {
-        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(url.port ?? 0))!, using: .tcp)
-        return await withCheckedContinuation { c in
-            var reply = Data(), done = false
-            func finish() {
-                guard !done else { return }
-                done = true; connection.cancel(); c.resume(returning: String(decoding: reply, as: UTF8.self))
-            }
-            func read() {
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, end, error in
-                    reply.append(data ?? Data())
-                    if end || error != nil { finish() } else { read() }
+    /// A raw connection to the server, for whole, split and overlapping requests.
+    final class Client {
+        private let connection: NWConnection
+        init(_ url: URL) { connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(url.port ?? 0))!, using: .tcp) }
+
+        /// False when the port is closed.
+        func open() async -> Bool {
+            await withCheckedContinuation { c in
+                connection.stateUpdateHandler = { [connection] state in
+                    switch state {
+                    case .ready, .waiting, .failed, .cancelled:
+                        connection.stateUpdateHandler = nil   // answer once
+                        c.resume(returning: state == .ready)
+                    default: break
+                    }
                 }
+                connection.start(queue: .main)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [connection] in if connection.state != .ready { connection.cancel() } }
             }
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: connection.send(content: bytes, completion: .contentProcessed { _ in }); read()
-                case .waiting, .failed: finish()
-                default: break
-                }
-            }
-            connection.start(queue: .main)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish() }
         }
+
+        func send(_ bytes: Data) { connection.send(content: bytes, completion: .contentProcessed { _ in }) }
+
+        /// Everything until the server closes (or 5 seconds).
+        func reply() async -> String {
+            await withCheckedContinuation { c in
+                var reply = Data(), done = false
+                func finish() {
+                    guard !done else { return }
+                    done = true; connection.cancel(); c.resume(returning: String(decoding: reply, as: UTF8.self))
+                }
+                func read() {
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, end, error in
+                        reply.append(data ?? Data())
+                        if end || error != nil { finish() } else { read() }
+                    }
+                }
+                read()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish() }
+            }
+        }
+
+        func close() { connection.cancel() }
     }
+
+    /// Sends raw bytes and returns the answer; "" when the connection is refused.
+    static func exchange(_ url: URL, _ bytes: Data) async -> String {
+        let client = Client(url)
+        defer { client.close() }
+        guard await client.open() else { return "" }
+        client.send(bytes)
+        return await client.reply()
+    }
+
+    static func accepts(_ url: URL) async -> Bool {
+        let client = Client(url)
+        defer { client.close() }
+        return await client.open()
+    }
+
+    static func pause(_ milliseconds: Int) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
 
     static func get(_ path: String) -> Data { Data("GET \(path) HTTP/1.1\r\nHost: x\r\n\r\n".utf8) }
     static func post(_ path: String, _ body: Data) -> Data { Data("POST \(path) HTTP/1.1\r\nHost: x\r\nContent-Length: \(body.count)\r\n\r\n".utf8) + body }
@@ -79,7 +118,7 @@ enum SelfTestPhone {
         let big = await exchange(url, Data("POST \(path) HTTP/1.1\r\nContent-Length: \(PhoneSignatureServer.maxBody + 1)\r\n\r\n".utf8))
         check(status(big) == "413", "phone: oversized body rejected")
         let head = await exchange(url, Data("GET \(path) HTTP/1.1\r\nX: \(String(repeating: "a", count: 17_000))\r\n\r\n".utf8))
-        check(status(head) != "200", "phone: oversized header rejected")
+        check(status(head) == "431", "phone: oversized header rejected")
 
         let plain = Data(#"{"s":[[0,0,0,50,30,50]]}"#.utf8)
         var sealed = try! ChaChaPoly.seal(plain, using: server.key).combined
@@ -87,11 +126,63 @@ enum SelfTestPhone {
         let bad = await exchange(url, post(path, tampered))
         let other = await exchange(url, post(path, try! ChaChaPoly.seal(plain, using: SymmetricKey(size: .bits256)).combined))
         check(status(bad) == "400" && status(other) == "400" && got.strokes.isEmpty, "phone: tampered payload and wrong key rejected")
+        // Requests arriving in parts wait for their body; the first complete one wins.
         sealed = try! ChaChaPoly.seal(plain, using: server.key).combined
-        let ok = await exchange(url, post(path, sealed))
-        check(status(ok) == "200" && got.strokes.count == 1, "phone: valid payload accepted")
-        let again = await exchange(url, post(path, sealed))
-        check(status(again) != "200" && got.strokes.count == 1, "phone: second submit refused")
+        let request = post(path, sealed), late = Client(url), split = Client(url)
+        defer { late.close(); split.close() }
+        let lateOpen = await late.open(), splitOpen = await split.open()
+        late.send(request.prefix(request.count - 5))
+        split.send(request.prefix(20))
+        await pause(150)
+        split.send(request.dropFirst(20).prefix(request.count - 30))
+        await pause(150)
+        check(lateOpen && splitOpen && got.strokes.isEmpty, "phone: incomplete requests wait")
+        split.send(request.suffix(10))
+        let ok = await split.reply()
+        check(status(ok) == "200" && got.strokes.count == 1, "phone: split request accepted")
+        late.send(request.suffix(5))
+        let again = await late.reply()
+        check(status(again) == "404" && got.strokes.count == 1, "phone: second submit on an open connection refused")
+        let open = await accepts(url)
+        check(!open && !server.isListening, "phone: port closed after the signature")
+    }
+
+    static func limits(_ check: Check) async {
+        let got = Received()
+        let (first, url) = await server(got)
+        guard let url else { return check(false, "phone: server starts for stop()") }
+        let before = await accepts(url)
+        first.stop()
+        await pause(150)
+        let after = await accepts(url)
+        check(before && !after, "phone: stop() closes the port")
+
+        var expired = 0
+        let (short, shortURL) = await server(got, lifetime: 0.4) { expired += 1 }
+        defer { short.stop() }
+        guard let shortURL else { return check(false, "phone: short-lived server starts") }
+        await pause(700)
+        let alive = await accepts(shortURL)
+        check(expired == 1 && !alive, "phone: server closes itself after its lifetime")
+
+        let (busy, busyURL) = await server(got, idle: 30)
+        defer { busy.stop() }
+        guard let busyURL else { return check(false, "phone: server starts for idle connections") }
+        let idlers = (0..<PhoneSignatureServer.maxConnections).map { _ in Client(busyURL) }
+        defer { idlers.forEach { $0.close() } }
+        for idler in idlers { _ = await idler.open() }
+        await pause(150)
+        let page = await exchange(busyURL, get(busyURL.path))
+        check(status(page) == "200", "phone: idle connections do not lock the phone out")
+
+        let (quick, quickURL) = await server(got, idle: 0.3)
+        defer { quick.stop() }
+        guard let quickURL else { return check(false, "phone: server starts for the idle deadline") }
+        let silent = Client(quickURL)
+        _ = await silent.open()
+        let started = Date()
+        let nothing = await silent.reply()
+        check(nothing.isEmpty && Date().timeIntervalSince(started) < 2, "phone: a connection without the token is dropped early")
     }
 
     // MARK: The page's own script
@@ -161,9 +252,24 @@ enum SelfTestPhone {
         _ = try? await web.evaluateJavaScript(draw)
         _ = await shot(web, "page-portrait")
         web.setFrameSize(CGSize(width: 844, height: 390)); window.setContentSize(web.frame.size)
-        check(await wait(web, "width > height && strokes.every(s => s.every((v, i) => v >= 0 && v <= (i % 2 ? height : width)))"),
+        check(await wait(web, "width > height && strokes.every(s => s.every((v, i) => { const p = v * shown.k + (i % 2 ? shown.y : shown.x); return p >= 0 && p <= (i % 2 ? height : width); }))"),
               "phone: turning keeps the drawing inside the pad")
         _ = await shot(web, "page-landscape")
+        let drawn = (try? await web.evaluateJavaScript("JSON.stringify(strokes)")) as? String ?? "-"
+        web.setFrameSize(CGSize(width: 390, height: 844)); window.setContentSize(web.frame.size)
+        check(await wait(web, "height > width && shown.k === 1 && shown.x === 0 && shown.y === 0 && JSON.stringify(strokes) === '\(drawn)'"),
+              "phone: turning back shows the drawing at its size again")
+        check(await wait(web, """
+              (() => { const keep = [strokes, count];
+                strokes = [Array.from({ length: 2 * limit }, () => -1234.56789)];
+                const size = payload().length + 28;
+                count = limit - 3; strokes = [];
+                const c = document.getElementById('canvas'), fire = type => c.dispatchEvent(new PointerEvent(type, { pointerId: 2, clientX: 50, clientY: 50, bubbles: true, cancelable: true }));
+                for (let i = 0; i < 3; i++) { fire('pointerdown'); fire('pointerup'); }
+                const full = count;
+                [strokes, count] = keep; active = null; redraw(); document.getElementById('status').textContent = 'Sign with your finger';
+                return size <= \(PhoneSignatureServer.maxBody) && full <= limit; })()
+              """), "phone: a full drawing still fits the size and point limits")
         _ = try? await web.evaluateJavaScript("document.getElementById('done').click(); true")
         check(await wait(web, "!document.getElementById('message').hidden && document.getElementById('message').textContent === 'Sent. You can close this page.'"),
               "phone: page reports Sent")
@@ -202,6 +308,22 @@ enum SelfTestPhone {
               "phone: Use Once arms the Sign tool without saving")
         ws.selectedSignature = SavedSignature(label: "t")
         check(ws.oneTimeSignature == nil, "phone: picking a saved signature drops the one-time one")
+        ws.useOnce(image)
+        ws.tool = .browse
+        ws.tool = .sign
+        check(ws.oneTimeSignature == nil, "phone: leaving the Sign tool drops the one-time signature")
+    }
+
+    /// The next click on the page places the one-time signature and forgets it.
+    static func click(_ check: Check) {
+        let rig = SelfTestMouse.Rig(SelfTest.makeSamplePDF())
+        defer { rig.window.close() }
+        let image = SignatureStore.image(strokes: [[CGPoint(x: 0, y: 0), CGPoint(x: 40, y: 20), CGPoint(x: 80, y: 0)]])!
+        rig.ws.useOnce(image)
+        rig.gesture { rig.mouse(at: CGPoint(x: 300, y: 300)) }
+        let placed = rig.page.annotations.filter { $0 is ImageStampAnnotation }
+        check(placed.count == 1 && placed.first?.bounds.contains(CGPoint(x: 300, y: 300)) == true && rig.ws.oneTimeSignature == nil,
+              "phone: a click places the one-time signature and clears it")
     }
 
     /// The sheet in every mode, light and dark, without showing a window.
@@ -239,5 +361,69 @@ enum SelfTestPhone {
         check(button.validRequestor(forSendType: nil, returnType: .tiff) as? NSButton === button && button.readSelection(from: pasteboard) && picked != nil
               && ContinuityImportButton.Button.menu().items.first?.identifier == NSMenuItem.importFromDeviceIdentifier,
               "phone: Continuity import accepts an image")
+    }
+
+    @Observable final class Holder { var image: CGImage? }
+
+    struct Wrapper: View {
+        @Bindable var holder: Holder
+        var body: some View { PhoneSignatureView(image: $holder.image) }
+    }
+
+    /// A click sent straight to the offscreen window; the pointer is not involved.
+    static func click(_ window: NSWindow, _ point: CGPoint) {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        }
+    }
+
+    static func until(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<100 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return false
+    }
+
+    /// The "iPhone" mode itself: receiving, "Scan Again" and leaving the view.
+    static func view(_ check: Check) async {
+        let address = PhoneSignatureView.address
+        var servers: [PhoneSignatureServer] = []
+        PhoneSignatureView.address = { "127.0.0.1" }
+        PhoneSignatureView.started = { servers.append($0) }
+        defer { PhoneSignatureView.address = address; PhoneSignatureView.started = nil }
+        let holder = Holder()
+        let host = NSHostingView(rootView: Wrapper(holder: holder))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 440, height: 170), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setFrameOrigin(CGPoint(x: -4000, y: -4000))   // SwiftUI buttons need an ordered window: far off screen, behind all
+        window.orderBack(nil)
+        defer { window.close() }
+        guard await until({ servers.last?.url != nil }), let first = servers.last, let url = first.url else { return check(false, "phone: view starts a server") }
+        let sealed = try! ChaChaPoly.seal(Data(#"{"s":[[0,0,0,50,30,50]]}"#.utf8), using: first.key).combined
+        let reply = await exchange(url, post(url.path, sealed))
+        let shown = await until { holder.image != nil }
+        check(status(reply) == "200" && shown, "phone: view shows the received signature and still answers the phone")
+        try? await Task.sleep(for: .milliseconds(300))
+        click(window, CGPoint(x: 220, y: 12))   // "Scan Again" at the bottom
+        let restarted = await until { holder.image == nil && servers.count > 1 }
+        try? await Task.sleep(for: .milliseconds(600))
+        let listening = servers.last?.isListening == true
+        check(restarted && listening, "phone: Scan Again leaves a server running")
+        var online = false
+        PhoneSignatureView.address = { online ? "127.0.0.1" : nil }
+        window.contentView = NSHostingView(rootView: Wrapper(holder: Holder()))
+        let before = servers.count
+        try? await Task.sleep(for: .milliseconds(300))
+        online = true
+        click(window, CGPoint(x: 220, y: 55))   // "Try Again"
+        let tried = await until { servers.count > before }
+        try? await Task.sleep(for: .milliseconds(600))
+        check(tried && servers.last?.isListening == true, "phone: Try Again leaves a server running")
+        window.contentView = nil
+        let stopped = await until { servers.allSatisfy { !$0.isListening } }
+        check(stopped, "phone: leaving the view stops the server")
     }
 }

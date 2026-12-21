@@ -1,5 +1,6 @@
 /// The page the iPhone loads: self-contained, draws with a finger and sends the strokes back encrypted.
-/// Plain http on a LAN address has no WebCrypto, so ChaCha20-Poly1305 is done in script.
+/// Plain http on a LAN address has no WebCrypto, so ChaCha20-Poly1305 is done in script. The encryption hides the
+/// signature from listeners; it cannot protect the page itself against someone who can change traffic on the network.
 enum PhoneSignaturePage {
     static func html(nonce: String) -> String {
         """
@@ -110,7 +111,9 @@ enum PhoneSignaturePage {
     const $ = id => document.getElementById(id);
     const canvas = $('canvas'), context = canvas.getContext('2d');
     const limit = 50000;
+    // Strokes stay as drawn; `shown` only maps them onto the screen: screen = point * k + (x, y).
     let strokes = [], count = 0, active = null, width = 0, height = 0, sending = false;
+    let shown = { k: 1, x: 0, y: 0 };
 
     function redraw() {
       const ratio = window.devicePixelRatio || 1;
@@ -118,8 +121,9 @@ enum PhoneSignaturePage {
       context.clearRect(0, 0, width, height);
       context.fillStyle = '#d1d1d6';
       context.fillRect(24, Math.round(height * 0.7), width - 48, 1);
+      context.setTransform(ratio * shown.k, 0, 0, ratio * shown.k, ratio * shown.x, ratio * shown.y);
       context.strokeStyle = context.fillStyle = '#0f1f73';
-      context.lineWidth = 3; context.lineCap = context.lineJoin = 'round';
+      context.lineWidth = 3 / shown.k; context.lineCap = context.lineJoin = 'round';
       for (const s of strokes) {
         context.beginPath();
         context.moveTo(s[0], s[1]);
@@ -128,32 +132,42 @@ enum PhoneSignaturePage {
         context.stroke();
       }
     }
-    // Turning the phone keeps the drawing: scaled evenly to fit and centred.
+    // Turning the phone keeps the drawing: as drawn while it fits, else scaled down and centred.
+    function fit() {
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      for (const s of strokes) for (let i = 0; i < s.length; i += 2) {
+        left = Math.min(left, s[i]); right = Math.max(right, s[i]);
+        top = Math.min(top, s[i + 1]); bottom = Math.max(bottom, s[i + 1]);
+      }
+      if (!strokes.length || (left >= 0 && top >= 0 && right <= width && bottom <= height)) return { k: 1, x: 0, y: 0 };
+      const k = Math.min(1, (width - 32) / Math.max(right - left, 1), (height - 32) / Math.max(bottom - top, 1));
+      return { k: k, x: width / 2 - k * (left + right) / 2, y: height / 2 - k * (top + bottom) / 2 };
+    }
     function resize() {
       const w = canvas.clientWidth, h = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
       if (!w || !h) return;
-      if (strokes.length && (w !== width || h !== height)) {
-        const k = Math.min(w / width, h / height);
-        for (const s of strokes) for (let i = 0; i < s.length; i += 2) {
-          s[i] = (s[i] - width / 2) * k + w / 2;
-          s[i + 1] = (s[i + 1] - height / 2) * k + h / 2;
-        }
-      }
+      const turned = w !== width || h !== height;
       width = w; height = h;
+      if (turned) shown = fit();
       canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
       redraw();
     }
     function add(stroke, event) {
       if (count >= limit) return;
       const box = canvas.getBoundingClientRect();
-      stroke.push(Math.round((event.clientX - box.left) * 10) / 10, Math.round((event.clientY - box.top) * 10) / 10);
+      stroke.push((event.clientX - box.left - shown.x) / shown.k, (event.clientY - box.top - shown.y) / shown.k);
       count++;
+    }
+    // Rounded to a tenth: even `limit` points stay far below what the Mac accepts.
+    function payload() {
+      return new TextEncoder().encode(JSON.stringify({ s: strokes.map(s => s.map(v => Math.round(v * 10) / 10)) }));
     }
     function update() { $('done').disabled = sending || count <= 3; }
 
     canvas.addEventListener('pointerdown', e => {
       e.preventDefault();
-      if (active !== null || sending || count >= limit) return;
+      if (active !== null || sending) return;
+      if (count > limit - 2) { $('status').textContent = 'The drawing is full. Clear it to start again.'; return; }  // a tap takes two
       active = e.pointerId;
       try { canvas.setPointerCapture(e.pointerId); } catch (error) {}
       strokes.push([]);
@@ -185,7 +199,7 @@ enum PhoneSignaturePage {
       $('message').hidden = false;
     }
     $('clear').addEventListener('click', () => {
-      strokes = []; count = 0; active = null;
+      strokes = []; count = 0; active = null; shown = { k: 1, x: 0, y: 0 };
       $('status').textContent = 'Sign with your finger';
       redraw(); update();
     });
@@ -195,8 +209,7 @@ enum PhoneSignaturePage {
       sending = true; update();
       $('status').textContent = 'Sending…';
       try {
-        const plain = new TextEncoder().encode(JSON.stringify({ s: strokes }));
-        const body = seal(key, crypto.getRandomValues(new Uint8Array(12)), plain);
+        const body = seal(key, crypto.getRandomValues(new Uint8Array(12)), payload());
         const response = await fetch(location.pathname, { method: 'POST', body: body, cache: 'no-store', headers: { 'Content-Type': 'application/octet-stream' } });
         if (!response.ok) throw new Error('refused');
         strokes = [];
