@@ -27,6 +27,8 @@ final class CanvasView: PDFView {
     private weak var lifted: PDFAnnotation?
     private let overlay = CanvasOverlay(frame: .zero)
     private var settle = 0
+    /// Fill Form: fields per page and whether they are filled, collected once per change.
+    private var fieldBoxes: [ObjectIdentifier: [(rect: CGRect, filled: Bool)]] = [:]
 
     // MARK: Setup
 
@@ -111,6 +113,7 @@ final class CanvasView: PDFView {
     /// Annotations changed: PDFKit rebuilds their layers on the visible pages (the page content is not drawn again).
     func refresh() {
         visiblePages.forEach { annotationsChanged(on: $0) }
+        fieldBoxes = [:]
         updateOverlay()
     }
 
@@ -119,6 +122,8 @@ final class CanvasView: PDFView {
         lineSelection = nil
         workspace?.placingDate = false
         if workspace?.tool != .browse { select(nil) }
+        fieldBoxes = [:]
+        updateOverlay()
         window?.invalidateCursorRects(for: self)
     }
 
@@ -169,6 +174,7 @@ final class CanvasView: PDFView {
 
     override func mouseDown(with event: NSEvent) {
         let viewPoint = convert(event.locationInWindow, from: nil)
+        if let ws = workspace, ws.tool == .fill, ws.forms.mouseDown(event, in: self) { return }
         // Form fields work with every tool: PDFKit handles the click and keeps the keyboard focus in the field.
         if let page = page(for: viewPoint, nearest: false), page.annotation(at: convert(viewPoint, to: page))?.type == "Widget" {
             commitEditor()
@@ -188,6 +194,9 @@ final class CanvasView: PDFView {
                 select(nil)
                 super.mouseDown(with: event)
             }
+        case .fill:
+            select(nil)
+            super.mouseDown(with: event)
         case .markup:
             super.mouseDown(with: event)       // PDFKit tracks the text selection; it returns on mouse up
             applyMarkup()
@@ -674,7 +683,7 @@ final class CanvasView: PDFView {
         }
     }
 
-    private func startEditor(_ ed: InlineEditor, rect pageRect: CGRect, page: PDFPage, commit: @escaping (String?) -> Void) {
+    func startEditor(_ ed: InlineEditor, rect pageRect: CGRect, page: PDFPage, commit: @escaping (String?) -> Void) {
         commitEditor()
         let viewRect = convert(pageRect, from: page)
         ed.configure(frame: viewRect, scale: scaleFactor)
@@ -712,7 +721,17 @@ final class CanvasView: PDFView {
             } else if let l = lineSelection {
                 overlay.setFrame(convert(liveRect ?? l.fit.cover, from: l.page))
             } else { overlay.setFrame(nil) }
-            // 2. what is being dragged
+            // 2. fields to fill in
+            var open: [CGRect] = [], done: [CGRect] = []
+            if let ws = workspace, ws.tool == .fill {
+                for page in visiblePages {
+                    let id = ObjectIdentifier(page)
+                    if fieldBoxes[id] == nil { fieldBoxes[id] = ws.forms.boxes(on: page) }
+                    for f in fieldBoxes[id] ?? [] { let v = convert(f.rect, from: page); if f.filled { done.append(v) } else { open.append(v) } }
+                }
+            }
+            overlay.setFields(open: open, filled: done)
+            // 3. what is being dragged
             guard let drag, let page = dragPage, let ws = workspace else { return overlay.setShape(nil) }
             var onPage = CGAffineTransform.identity                        // page space -> view
             let o = convert(CGPoint.zero, from: page), x = convert(CGPoint(x: 1000, y: 0), from: page), y = convert(CGPoint(x: 0, y: 1000), from: page)

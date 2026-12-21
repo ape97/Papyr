@@ -5,6 +5,7 @@ import PDFKit
 /// dragged object. Plain layers, so following the pointer costs nothing; the page itself is not redrawn until the drop.
 final class CanvasOverlay: NSView {
     private let cover = CALayer(), preview = CALayer()
+    private let openFields = CAShapeLayer(), filledFields = CAShapeLayer()
     private let shape = CAShapeLayer(), frameLine = CAShapeLayer(), handles = CAShapeLayer()
 
     override init(frame: NSRect) {
@@ -12,7 +13,7 @@ final class CanvasOverlay: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         autoresizingMask = [.width, .height]
-        for l in [cover, preview, shape, frameLine, handles] {
+        for l in [openFields, filledFields, cover, preview, shape, frameLine, handles] {
             l.isHidden = true
             l.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "path": NSNull(), "hidden": NSNull(), "frame": NSNull(),
                          "backgroundColor": NSNull(), "strokeColor": NSNull(), "fillColor": NSNull(), "lineWidth": NSNull(), "opacity": NSNull()]
@@ -47,6 +48,19 @@ final class CanvasOverlay: NSView {
         let p = CGMutablePath()
         for c in points { p.addRect(CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8)) }
         handles.path = p
+    }
+
+    func setFields(open: [CGRect], filled: [CGRect]) {
+        for (layer, rects, fill, line) in [(openFields, open, 0.13, 0.45), (filledFields, filled, 0.05, 0.2)] {
+            layer.isHidden = rects.isEmpty
+            guard !rects.isEmpty else { continue }
+            let p = CGMutablePath()
+            p.addRects(rects)
+            layer.path = p
+            layer.lineWidth = 1
+            layer.fillColor = NSColor.controlAccentColor.withAlphaComponent(fill).cgColor
+            layer.strokeColor = NSColor.controlAccentColor.withAlphaComponent(line).cgColor
+        }
     }
 
     /// Picture of the dragged object at `rect`; `image` nil keeps the current one.

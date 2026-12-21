@@ -2,7 +2,7 @@ import SwiftUI
 import PDFKit
 
 enum Tool: String, CaseIterable, Identifiable {
-    case browse, text, region, markup, draw, shape, sign, image, redact, crop, note
+    case browse, text, region, markup, draw, shape, sign, fill, image, redact, crop, note
     var id: String { rawValue }
 
     var title: LocalizedStringKey {
@@ -14,6 +14,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .draw: "Draw"
         case .shape: "Shapes"
         case .sign: "Sign"
+        case .fill: "Fill Form"
         case .image: "Image"
         case .redact: "Redact"
         case .crop: "Crop"
@@ -30,6 +31,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .draw: "pencil.tip"
         case .shape: "square.on.circle"
         case .sign: "signature"
+        case .fill: "pencil.and.list.clipboard"
         case .image: "photo"
         case .redact: "rectangle.and.pencil.and.ellipsis"
         case .crop: "crop"
@@ -46,6 +48,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .draw: "d"
         case .shape: "s"
         case .sign: "g"
+        case .fill: "f"
         case .image: "i"
         case .redact: "r"
         case .crop: "c"
@@ -85,8 +88,11 @@ final class Workspace {
             guard tool != oldValue else { return }
             if tool != .sign { oneTimeSignature = nil }
             canvas?.toolChanged()
+            if tool == .fill { forms.analyze() }
         }
     }
+    /// Form fields and own details of the Fill Form tool.
+    @ObservationIgnored lazy var forms = FormFill(self)
     var markup: MarkupKind = .highlight
     var shape: Shape = .rectangle
     var shapeFill = false
@@ -115,7 +121,7 @@ final class Workspace {
     var hasForm = false
     var displayMode: PDFDisplayMode = .singlePageContinuous { didSet { canvas?.displayMode = displayMode; canvas?.refresh() } }
 
-    var currentPage = 0 { didSet { if currentPage != oldValue { autoOCR?.kick() } } }
+    var currentPage = 0 { didSet { if currentPage != oldValue { autoOCR?.kick(); if tool == .fill { forms.analyze() } } } }
     /// Background text recognition progress (done, total); nil when idle.
     var ocrProgress: (done: Int, total: Int)?
     @ObservationIgnored var autoOCR: AutoOCR?
@@ -243,6 +249,7 @@ final class Workspace {
         refreshUndo()
         refreshForm()
         autoOCR?.kick()
+        if tool == .fill { forms.reset(); forms.analyze() }
         if let hint = sizeHint, !hint.images, !hint.pages.contains(where: { file.pdf.index(for: $0) != NSNotFound }) { sizeHint = nil }
     }
 
