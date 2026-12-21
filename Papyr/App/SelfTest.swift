@@ -62,7 +62,7 @@ enum SelfTest {
         ("fixes", { SelfTestFixes.run($0) }), ("mouse", { SelfTestMouse.run($0) }), ("region", { SelfTestRegion.run($0) }),
         ("tools", { SelfTestTools.run($0) }), ("tools2", { SelfTestTools2.run($0) }), ("toolsui", { await SelfTestToolsUI.run($0) }),
         ("toolslive", { await SelfTestToolsLive.run($0) }), ("sharp", { await SelfTestSharp.run($0) }),
-        ("formats", { SelfTestFormats.run($0); await SelfTestFormats.cloud($0) }), ("geometry", { await SelfTestGeometry.run($0) }), ("speed", { await SelfTestSpeed.run($0) }), ("ocr", { await SelfTestOCR.run($0) }),
+        ("formats", { SelfTestFormats.run($0); await SelfTestFormats.cloud($0) }), ("geometry", { await SelfTestGeometry.run($0) }), ("speed", { await SelfTestSpeed.run($0) }), ("redact", { SelfTestRedact.run($0) }), ("ocr", { await SelfTestOCR.run($0) }),
         ("phone", { await SelfTestPhone.run($0) }),
         ("forms", { await SelfTestForms.run($0) }),
     ]
