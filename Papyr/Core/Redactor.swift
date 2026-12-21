@@ -39,16 +39,7 @@ enum Redactor {
     /// Marks for every hit of `text` in the document.
     static func marksForSearch(_ text: String, in doc: PDFDocument) -> [(PDFPage, PDFAnnotation)] {
         guard !text.isEmpty else { return [] }
-        var out: [(PDFPage, PDFAnnotation)] = []
-        for sel in doc.findString(text, withOptions: [.caseInsensitive, .diacriticInsensitive]) {
-            for line in sel.selectionsByLine() {
-                for page in line.pages {
-                    let b = line.bounds(for: page).insetBy(dx: -1, dy: -1)
-                    out.append((page, Annotate.redactionMark(b)))
-                }
-            }
-        }
-        return out
+        return doc.findString(text, withOptions: [.caseInsensitive, .diacriticInsensitive]).flatMap(Annotate.redactionMarks)
     }
 
     /// Renders the page (annotations included, marks hidden) at `dpi` with black boxes burned in.

@@ -359,15 +359,7 @@ final class Workspace {
         show(items.isEmpty ? "No match found." : "Marked \(plural(items.count, "match", "matches")).")
     }
 
-    func redactSelection() {
-        guard let sel = canvas?.currentSelection else { return }
-        var items: [(PDFPage, PDFAnnotation)] = []
-        for line in sel.selectionsByLine() {
-            for page in line.pages { items.append((page, Annotate.redactionMark(line.bounds(for: page).insetBy(dx: -1, dy: -1)))) }
-        }
-        file.add(items, name: "Mark for Redaction")
-        canvas?.clearSelection()
-    }
+    func redactSelection() { canvas?.redactSelection() }
 
     func clearMarks() {
         let items = Redactor.pending(in: file.pdf).flatMap { item in item.marks.map { (item.page, $0) } }

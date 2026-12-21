@@ -106,6 +106,7 @@ final class AutoOCR {
             if retries[id, default: 0] < 2 { retries[id, default: 0] += 1; handled.remove(id) }
             return
         }
+        new.rotation = r.page.rotation
         OCR.moveAnnotations(from: r.page, to: new)
         if swap(r.page, new) { recognizedPages += 1 }
     }

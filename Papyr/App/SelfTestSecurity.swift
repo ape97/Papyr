@@ -135,7 +135,7 @@ enum SelfTestSecurity {
         text.contents = "ANNOTMARK-7Q"
         p.addAnnotation(text)
         p.addAnnotation(PDFAnnotation(bounds: CGRect(x: 72, y: 400, width: 80, height: 60), forType: .square, withProperties: nil))
-        if let stamp = jpegImage() { p.addAnnotation(Annotate.imageStamp(stamp, center: CGPoint(x: 300, y: 300), width: 120)) }
+        if let stamp = jpegImage() { p.addAnnotation(Annotate.imageStamp(stamp, center: CGPoint(x: 300, y: 300), width: 120, on: p)) }
         doc.page(at: 2)!.rotation = 90
         doc.documentAttributes = [PDFDocumentAttribute.titleAttribute: "TITLEMARK-9Z"]
         return doc

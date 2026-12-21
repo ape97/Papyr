@@ -131,21 +131,31 @@ enum Annotate {
     // MARK: Markup
 
     static func markup(_ kind: PDFAnnotationSubtype, selection: PDFSelection, color: NSColor) -> [(PDFPage, PDFAnnotation)] {
-        var result: [(PDFPage, PDFAnnotation)] = []
-        for line in selection.selectionsByLine() {
-            for page in line.pages {
-                let b = line.bounds(for: page)
-                guard b.width > 0.5, b.height > 0.5 else { continue }
-                let a = PDFAnnotation(bounds: b, forType: kind, withProperties: nil)
-                a.color = color
-                a.quadrilateralPoints = [
-                    NSValue(point: CGPoint(x: 0, y: b.height)), NSValue(point: CGPoint(x: b.width, y: b.height)),
-                    NSValue(point: CGPoint(x: 0, y: 0)), NSValue(point: CGPoint(x: b.width, y: 0)),
-                ]
-                result.append((page, a))
+        LineInk.bands(of: selection).map { page, line in
+            // The strike goes through the middle of the box, the underline along its bottom: both follow the letters.
+            var line = line
+            let below = max(line.body * 0.36, 1.2)
+            switch kind {
+            case .underline: line.rect = CGRect(x: line.rect.minX, y: line.baseline - below, width: line.rect.width, height: line.body + 2 * below)
+            case .strikeOut: line.rect = CGRect(x: line.rect.minX, y: line.baseline - below, width: line.rect.width, height: line.body + 2 * below)
+            default: line.rect = line.rect.insetBy(dx: 0, dy: -0.6)
             }
+            // room around the quads: PDFKit clips the saved appearance to the bounds, a line on the edge would vanish
+            let b = line.pageRect.insetBy(dx: -2, dy: -2)
+            let a = PDFAnnotation(bounds: b, forType: kind, withProperties: nil)
+            a.color = color
+            a.quadrilateralPoints = line.corners.map { NSValue(point: CGPoint(x: $0.x - b.minX, y: $0.y - b.minY)) }
+            return (page, a)
         }
-        return result
+    }
+
+    /// Redaction marks over selected text: the whole letters with accents and descenders, not the neighbouring lines.
+    static func redactionMarks(_ selection: PDFSelection) -> [(PDFPage, PDFAnnotation)] {
+        LineInk.bands(of: selection).map { page, line in
+            var line = line
+            line.rect = line.rect.insetBy(dx: -1, dy: -1)
+            return (page, redactionMark(line.pageRect))
+        }
     }
 
     // MARK: Ink / shapes
@@ -200,13 +210,83 @@ enum Annotate {
         }
     }
 
+    /// Outline of a shape while it is being drawn, where PDFKit will put it (page space).
+    static func outline(_ kind: Shape, from a: CGPoint, to b: CGPoint, width: CGFloat) -> CGPath {
+        let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+        let inner = r.width > width && r.height > width ? r.insetBy(dx: width / 2, dy: width / 2) : r
+        switch kind {
+        case .rectangle: return CGPath(rect: inner, transform: nil)
+        case .ellipse: return CGPath(ellipseIn: inner, transform: nil)
+        case .line, .arrow:
+            let p = CGMutablePath()
+            p.move(to: a); p.addLine(to: b)
+            if kind == .arrow {
+                let w = atan2(a.y - b.y, a.x - b.x), n = max(width * 4, 6)
+                p.move(to: CGPoint(x: b.x + n * cos(w + 0.45), y: b.y + n * sin(w + 0.45)))
+                p.addLine(to: b)
+                p.addLine(to: CGPoint(x: b.x + n * cos(w - 0.45), y: b.y + n * sin(w - 0.45)))
+                p.closeSubpath()
+            }
+            return p
+        }
+    }
+
+    /// Independent copy. `copy()` alone loses what only our own classes know (picture, exact face, direction).
+    static func clone(_ a: PDFAnnotation) -> PDFAnnotation? {
+        let c: PDFAnnotation
+        if let text = a as? TextLineAnnotation {
+            c = text.duplicate()
+        } else if let stamp = a as? ImageStampAnnotation, let image = stamp.image {
+            c = ImageStampAnnotation(image: image, bounds: a.bounds)
+            c.contents = a.contents; c.userName = a.userName; c.shouldPrint = a.shouldPrint
+        } else {
+            guard let copy = a.copy() as? PDFAnnotation else { return nil }
+            c = copy
+        }
+        c.shouldDisplay = a.shouldDisplay
+        return c
+    }
+
+    /// Lines and pen strokes are picked on the stroke, not anywhere in their (often large) box.
+    static func touches(_ a: PDFAnnotation, _ p: CGPoint, slack: CGFloat) -> Bool {
+        let path = CGMutablePath()
+        let o = a.bounds.origin
+        switch a.type {
+        case "Line": path.move(to: a.startPoint); path.addLine(to: a.endPoint)
+        case "Ink":
+            guard let strokes = a.paths, !strokes.isEmpty else { return true }
+            strokes.forEach { path.addPath($0.cgPath) }
+        default: return true
+        }
+        let width = (a.border?.lineWidth ?? 1) + 2 * slack
+        return path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1).contains(CGPoint(x: p.x - o.x, y: p.y - o.y))
+    }
+
     // MARK: Text
 
-    static func textBox(_ text: String, origin: CGPoint, width: CGFloat? = nil, font: NSFont, color: NSColor) -> PDFAnnotation {
-        let size = measure(text, font: font, width: width)
-        let a = PDFAnnotation(bounds: CGRect(origin: origin, size: size), forType: .freeText, withProperties: nil)
-        style(a, text: text, font: font, color: color)
-        return a
+    /// New text with its top left corner (as the reader sees it) at `corner`, upright on rotated pages.
+    static func textBox(_ text: String, topLeft corner: CGPoint, on page: PDFPage, font: NSFont, color: NSColor, width: CGFloat? = nil) -> TextLineAnnotation {
+        let text = width.map { wrap(text, font: font, width: $0) } ?? text
+        let turn = LineFitter.rotation(page.rotation), c = corner.applying(turn.inverted())
+        return TextLineAnnotation(text: text, font: font, color: color, kern: 0,
+                                  baseline: CGPoint(x: c.x + TextLineAnnotation.pad, y: c.y - TextLineAnnotation.pad - font.ascender).applying(turn),
+                                  angle: page.rotation)
+    }
+
+    /// Breaks text into lines no wider than `width`.
+    static func wrap(_ text: String, font: NSFont, width: CGFloat) -> String {
+        text.components(separatedBy: "\n").map { line in
+            guard !line.isEmpty else { return line }
+            let setter = CTTypesetterCreateWithAttributedString(NSAttributedString(string: line, attributes: [.font: font]))
+            let ns = line as NSString
+            var parts: [String] = [], at = 0
+            while at < ns.length {
+                let n = max(CTTypesetterSuggestLineBreak(setter, at, Double(max(width, 1))), 1)
+                parts.append(ns.substring(with: NSRange(location: at, length: min(n, ns.length - at))).trimmingCharacters(in: .whitespaces))
+                at += n
+            }
+            return parts.joined(separator: "\n")
+        }.joined(separator: "\n")
     }
 
     static func style(_ a: PDFAnnotation, text: String, font: NSFont, color: NSColor) {
@@ -236,15 +316,6 @@ enum Annotate {
         return a
     }
 
-    /// Replacement for one line of page text: a patch in the paper colour plus a text box in the same font.
-    static func lineEdit(rect: CGRect, text: String, style: TextStyle, background: NSColor) -> (cover: PDFAnnotation, box: PDFAnnotation) {
-        let size = measure(text, font: style.font, width: nil)
-        let cover = cover(rect.insetBy(dx: -1.5, dy: -1), color: background)
-        let w = max(size.width, rect.width + 2)
-        let box = textBox(text, origin: CGPoint(x: rect.minX - 1, y: rect.midY - size.height / 2), width: w, font: style.font, color: style.color)
-        return (cover, box)
-    }
-
     /// Replacement for a measured line of page text: cover patch plus text in the measured face, size and tracking.
     static func lineEdit(_ fit: LineFit, text: String) -> (cover: PDFAnnotation, box: TextLineAnnotation) {
         let box = TextLineAnnotation(text: text, font: fit.font(for: text), color: fit.style.color, kern: fit.kern, baseline: fit.origin, angle: fit.angle)
@@ -271,9 +342,11 @@ enum Annotate {
 
     static func isRedactionMark(_ a: PDFAnnotation) -> Bool { a.contents == Role.redact }
 
-    static func imageStamp(_ image: CGImage, center: CGPoint, width: CGFloat) -> ImageStampAnnotation {
+    /// `width` as the reader sees it: on sideways pages the box is turned, so the picture keeps its proportions.
+    static func imageStamp(_ image: CGImage, center: CGPoint, width: CGFloat, on page: PDFPage) -> ImageStampAnnotation {
         let h = width * CGFloat(image.height) / CGFloat(max(image.width, 1))
-        let b = CGRect(x: center.x - width / 2, y: center.y - h / 2, width: width, height: h)
+        let size = page.rotation % 180 == 0 ? CGSize(width: width, height: h) : CGSize(width: h, height: width)
+        let b = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
         return ImageStampAnnotation(image: image, bounds: b)
     }
 

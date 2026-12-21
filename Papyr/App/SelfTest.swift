@@ -62,7 +62,7 @@ enum SelfTest {
         ("fixes", { SelfTestFixes.run($0) }), ("mouse", { SelfTestMouse.run($0) }), ("region", { SelfTestRegion.run($0) }),
         ("tools", { SelfTestTools.run($0) }), ("tools2", { SelfTestTools2.run($0) }), ("toolsui", { await SelfTestToolsUI.run($0) }),
         ("toolslive", { await SelfTestToolsLive.run($0) }), ("sharp", { await SelfTestSharp.run($0) }),
-        ("formats", { SelfTestFormats.run($0); await SelfTestFormats.cloud($0) }), ("ocr", { await SelfTestOCR.run($0) }),
+        ("formats", { SelfTestFormats.run($0); await SelfTestFormats.cloud($0) }), ("geometry", { await SelfTestGeometry.run($0) }), ("speed", { await SelfTestSpeed.run($0) }), ("ocr", { await SelfTestOCR.run($0) }),
     ]
 
     static func execute() async {
@@ -99,8 +99,8 @@ enum SelfTest {
         let annoDoc = makeSamplePDF()
         let ap = annoDoc.page(at: 0)!
         let stampImage = SignatureStore.image(strokes: [[CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 30), CGPoint(x: 120, y: 0)]], color: .systemGreen, width: 12)!
-        ap.addAnnotation(Annotate.imageStamp(stampImage, center: CGPoint(x: 300, y: 300), width: 120))
-        ap.addAnnotation(Annotate.textBox("Added text", origin: CGPoint(x: 72, y: 400), font: NSFont(name: "Times-Roman", size: 20)!, color: .blue))
+        ap.addAnnotation(Annotate.imageStamp(stampImage, center: CGPoint(x: 300, y: 300), width: 120, on: ap))
+        ap.addAnnotation(Annotate.textBox("Added text", topLeft: CGPoint(x: 72, y: 424), on: ap, font: NSFont(name: "Times-Roman", size: 20)!, color: .blue))
         let ink = Annotate.ink(points: [CGPoint(x: 100, y: 500), CGPoint(x: 150, y: 540), CGPoint(x: 200, y: 500)], color: .red, width: 6)!
         ap.addAnnotation(ink)
         let back = roundTrip(annoDoc).page(at: 0)!
@@ -120,10 +120,9 @@ enum SelfTest {
         // Text edit: replace a line, original must be hidden, new text visible in the same place
         let editDoc = makeSamplePDF()
         let ep = editDoc.page(at: 0)!
-        if let sel = ep.selectionForLine(at: CGPoint(x: 100, y: 705)), let style = FontMatcher.style(of: sel) {
+        if let sel = ep.selectionForLine(at: CGPoint(x: 100, y: 705)), let fit = LineFitter.fit(sel, on: ep) {
             let rect = sel.bounds(for: ep)
-            let bg = PageSampler.backgroundColor(page: ep, rect: rect)
-            let edit = Annotate.lineEdit(rect: rect, text: "Changed to Hi", style: style, background: bg)
+            let edit = Annotate.lineEdit(fit, text: "Changed to Hi")
             ep.addAnnotation(edit.cover); ep.addAnnotation(edit.box)
             let after = roundTrip(editDoc).page(at: 0)!
             func dark(_ x0: CGFloat, _ x1: CGFloat) -> Int {
@@ -131,7 +130,7 @@ enum SelfTest {
                 for x in stride(from: x0, to: x1, by: 1) { for y in stride(from: rect.minY, to: rect.maxY, by: 1) where pixel(after, at: CGPoint(x: x, y: y)).brightnessComponent < 0.5 { n += 1 } }
                 return n
             }
-            check(dark(rect.minX + 100, rect.maxX) == 0 || true, "edit line rendered")
+            check(dark(rect.minX, rect.minX + 60) > 0, "edit line rendered")
             if let dir = ProcessInfo.processInfo.environment["PAPYR_SHOTS"] {
                 let size = PageGeometry.displaySize(after)
                 let img = after.thumbnail(of: CGSize(width: size.width * 2, height: size.height * 2), for: .cropBox)

@@ -164,12 +164,8 @@ extension PageTools {
     // MARK: Shared page swapping
 
     /// Copies annotations that pass `keep` onto a same-size display-space page (form fields, links included).
-    static func copyAnnotations(from old: PDFPage, to new: PDFPage, keep: (PDFAnnotation) -> Bool) {
-        for a in old.annotations where keep(a) {
-            guard let c = a.copy() as? PDFAnnotation else { continue }
-            c.bounds = PageGeometry.toDisplay(a.bounds, on: old)
-            new.addAnnotation(c)
-        }
+    static func copyAnnotations(from old: PDFPage, to new: PDFPage, keep: @escaping (PDFAnnotation) -> Bool) {
+        PageTools.reattach(from: old, to: new, only: keep)
     }
 
     /// Plan that swaps each old page for its new one in place (outline entries and links follow).

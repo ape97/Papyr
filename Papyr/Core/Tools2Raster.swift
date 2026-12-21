@@ -65,8 +65,25 @@ extension PageTools {
             guard let t = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
             let r = PageGeometry.toDisplay(sel.bounds(for: page), on: page)
             guard r.width > 0.5, r.height > 0.5 else { return nil }
-            return OCRLine(text: t, rect: r)
+            return OCRLine(text: t, rect: r, words: words(of: sel, on: page))
         }
+    }
+
+    /// The words of one line at their own places (display space).
+    private static func words(of line: PDFSelection, on page: PDFPage) -> [OCRLine.Word] {
+        guard line.numberOfTextRanges(on: page) == 1 else { return [] }
+        let range = line.range(at: 0, on: page)
+        guard let all = page.string as NSString?, range.location != NSNotFound, NSMaxRange(range) <= all.length else { return [] }
+        let text = all.substring(with: range)
+        var out: [OCRLine.Word] = []
+        for r in OCR.wordRanges(text) {
+            let n = NSRange(r, in: text)
+            guard let sel = page.selection(for: NSRange(location: range.location + n.location, length: n.length)) else { return [] }
+            let box = PageGeometry.toDisplay(sel.bounds(for: page), on: page)
+            guard box.width > 0.2, box.height > 0.5 else { return [] }
+            out.append(.init(text: String(text[r]), rect: box))
+        }
+        return out
     }
 
     /// Share of the page (media box) covered by images drawn directly in its content stream (0...1; form XObjects

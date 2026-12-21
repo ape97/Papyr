@@ -48,12 +48,10 @@ enum EditTools {
             }
             let color = try a.color("color", default: .black)
             if let r = try a.rect("rect") {
-                let box = Annotate.textBox(text, origin: r.origin, width: r.width, font: font, color: color)
-                box.bounds.origin.y = r.maxY - box.bounds.height
+                let box = Annotate.textBox(text, topLeft: Placement.topLeft(of: r, on: page), on: page, font: font, color: color, width: Placement.readerSize(r.size, on: page).width)
                 added.append(box)
             } else if let p = try a.point("point") {
-                let box = Annotate.textBox(text, origin: p, font: font, color: color)
-                box.bounds.origin.y = p.y - box.bounds.height
+                let box = Annotate.textBox(text, topLeft: p, on: page, font: font, color: color)
                 added.append(box)
             } else { throw ToolError("text_box needs 'rect' (or 'point' = top-left corner).") }
         case "highlight", "underline", "strikeout":
@@ -121,7 +119,7 @@ enum EditTools {
             throw ToolError("'image' is not a readable picture: \(u.lastPathComponent)")
         }
         let page = src.doc.page(at: try a.page(count: src.doc.pageCount))!
-        let stamp = try Placement.stamp(img, a)
+        let stamp = try Placement.stamp(img, a, on: page)
         page.addAnnotation(stamp)
         var r = try Files.write(src, a)
         r["rect"] = Geometry.json(stamp.bounds)
@@ -362,15 +360,23 @@ enum Burn {
 }
 
 enum Placement {
+    /// Width and height as the reader sees them (swapped on sideways pages).
+    static func readerSize(_ s: CGSize, on page: PDFPage) -> CGSize { page.rotation % 180 == 0 ? s : CGSize(width: s.height, height: s.width) }
+
+    /// The corner of a page-space rectangle that is top left for the reader.
+    static func topLeft(of r: CGRect, on page: PDFPage) -> CGPoint {
+        let turn = LineFitter.rotation(page.rotation), u = r.applying(turn.inverted())
+        return CGPoint(x: u.minX, y: u.maxY).applying(turn)
+    }
+
     /// Stamp for an image: inside `rect` (aspect kept, centred) or at `center` with `width`.
-    static func stamp(_ img: CGImage, _ a: Args, defaultWidth: CGFloat = 150) throws -> ImageStampAnnotation {
+    static func stamp(_ img: CGImage, _ a: Args, on page: PDFPage, defaultWidth: CGFloat = 150) throws -> ImageStampAnnotation {
         let aspect = CGFloat(img.height) / CGFloat(max(img.width, 1))
         if let r = try a.rect("rect") {
-            var w = r.width, h = w * aspect
-            if h > r.height { h = r.height; w = h / aspect }
-            return ImageStampAnnotation(image: img, bounds: CGRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h))
+            let room = readerSize(r.size, on: page)
+            return Annotate.imageStamp(img, center: CGPoint(x: r.midX, y: r.midY), width: min(room.width, room.height / aspect), on: page)
         }
         guard let c = try a.point("center") else { throw ToolError("Pass 'rect' ([x, y, width, height]) or 'center' ([x, y]) with optional 'width'.") }
-        return Annotate.imageStamp(img, center: c, width: CGFloat(try a.number("width") ?? Double(defaultWidth)))
+        return Annotate.imageStamp(img, center: c, width: CGFloat(try a.number("width") ?? Double(defaultWidth)), on: page)
     }
 }

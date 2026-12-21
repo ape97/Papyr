@@ -21,6 +21,12 @@ final class CanvasView: PDFView {
     private var lineSelection: (fit: LineFit, page: PDFPage)?
     private var dragCopies = false
     private var resizeStartSize: CGFloat = 0
+    /// Where the dragged object is right now (page space). The annotation itself only changes on the drop.
+    private var liveRect: CGRect?
+    /// The annotation hidden while its picture is dragged or its text is edited.
+    private weak var lifted: PDFAnnotation?
+    private let overlay = CanvasOverlay(frame: .zero)
+    private var settle = 0
 
     // MARK: Setup
 
@@ -37,6 +43,8 @@ final class CanvasView: PDFView {
         NotificationCenter.default.addObserver(self, selector: #selector(annotationLayersChanged), name: Self.annotationsDidChange, object: self)
         NotificationCenter.default.addObserver(self, selector: #selector(annotationLayersChanged), name: Self.pageDrawingComplete, object: nil)
         observeScrolling()
+        overlay.frame = bounds
+        addSubview(overlay)
     }
 
     // MARK: Sharp annotations
@@ -93,11 +101,17 @@ final class CanvasView: PDFView {
         observeScrolling()
     }
 
-    @objc private func viewportChanged() { commitEditor(); queueSharpen() }
+    @objc private func viewportChanged() { commitEditor(); queueSharpen(); updateOverlay() }
 
+    override func layout() {
+        super.layout()
+        updateOverlay()
+    }
+
+    /// Annotations changed: PDFKit rebuilds their layers on the visible pages (the page content is not drawn again).
     func refresh() {
-        documentView?.needsDisplay = true
-        needsDisplay = true
+        visiblePages.forEach { annotationsChanged(on: $0) }
+        updateOverlay()
     }
 
     func toolChanged() {
@@ -113,10 +127,15 @@ final class CanvasView: PDFView {
     override func resetCursorRects() {
         super.resetCursorRects()
         switch workspace?.tool ?? .browse {
-        case .draw, .shape, .redact, .crop, .region: addCursorRect(visibleRect, cursor: .crosshair)
+        case .draw, .shape, .crop, .region: addCursorRect(visibleRect, cursor: .crosshair)
         case .text: addCursorRect(visibleRect, cursor: .iBeam)
         default: break
         }
+    }
+
+    /// Redact: text can be marked directly, everything else with a rectangle; the pointer shows which one it will be.
+    override func setCursorFor(_ area: PDFAreaOfInterest) {
+        if workspace?.tool == .redact { (area.contains(.textArea) ? NSCursor.iBeam : NSCursor.crosshair).set() } else { super.setCursorFor(area) }
     }
 
     // MARK: Selection of annotations
@@ -125,7 +144,7 @@ final class CanvasView: PDFView {
         selected = item
         lineSelection = nil
         workspace?.hasSelectedAnnotation = item != nil
-        refresh()
+        updateOverlay()
     }
 
     func deleteSelection() {
@@ -136,14 +155,14 @@ final class CanvasView: PDFView {
 
     private func hit(_ p: CGPoint, on page: PDFPage) -> PDFAnnotation? {
         let slack = 3 / max(scaleFactor, 0.1)
+        if let s = selected, s.page === page, Annotate.isEditable(s.annotation), s.annotation.bounds.insetBy(dx: -slack, dy: -slack).contains(p) { return s.annotation }
         return page.annotations.reversed().first { a in
-            Annotate.isEditable(a) && a.contents != Role.cover && a.bounds.insetBy(dx: -slack, dy: -slack).contains(p)
+            Annotate.isEditable(a) && a.contents != Role.cover && a.bounds.insetBy(dx: -slack, dy: -slack).contains(p) && Annotate.touches(a, p, slack: 2 * slack)
         }
     }
 
-    private func handles(for a: PDFAnnotation) -> [CGPoint] {
-        let b = a.bounds
-        return [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.minX, y: b.maxY), CGPoint(x: b.maxX, y: b.maxY)]
+    private func handles(for b: CGRect) -> [CGPoint] {
+        [CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.minX, y: b.maxY), CGPoint(x: b.maxX, y: b.maxY)]
     }
 
     // MARK: Mouse
@@ -178,11 +197,15 @@ final class CanvasView: PDFView {
             drag = .ink([p])
         case .redact:
             // Existing marks stay movable and resizable like any object; empty space starts a new mark.
-            if !beginManipulating(at: p, on: page, onlyMarks: true) {
-                select(nil)
-                drag = .rect(start: p, current: p)
-            }
+            if beginManipulating(at: p, on: page, onlyMarks: true) { break }
+            select(nil)
+            // Over text: PDFKit tracks the selection and it becomes marks. Elsewhere (or with Option): a rectangle.
+            if !dragCopies, areaOfInterest(for: viewPoint).contains(.textArea) {
+                super.mouseDown(with: event)
+                redactSelection()
+            } else { drag = .rect(start: p, current: p) }
         case .shape, .crop:
+            select(nil)
             drag = .rect(start: p, current: p)
         case .region:
             // A press on the selected area (or its handles) moves/resizes it; anywhere else marks a new area.
@@ -193,7 +216,7 @@ final class CanvasView: PDFView {
         case .sign:
             if ws.placingDate { placeDate(at: p, on: page); return }
             if let item = ws.selectedSignature, let image = SignatureStore.shared.image(for: item) {
-                place(Annotate.imageStamp(image, center: p, width: 170), on: page, name: String(localized: "Sign"))
+                place(Annotate.imageStamp(image, center: p, width: 170, on: page), on: page, name: String(localized: "Sign"))
             } else { ws.showSignatureSheet = true }
         case .image:
             pickImage(at: p, on: page)
@@ -208,7 +231,7 @@ final class CanvasView: PDFView {
     private func beginManipulating(at p: CGPoint, on page: PDFPage, onlyMarks: Bool) -> Bool {
         if let s = selected, s.page === page, Annotate.isResizable(s.annotation), !onlyMarks || Annotate.isRedactionMark(s.annotation) {
             let reach = 9 / scaleFactor
-            let hs = handles(for: s.annotation)
+            let hs = handles(for: s.annotation.bounds)
             if let i = hs.firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) < reach }) {
                 resizeStartSize = (s.annotation as? TextLineAnnotation)?.drawFont.pointSize ?? 0
                 drag = .resize(s.annotation, original: s.annotation.bounds, anchor: hs[3 - i])
@@ -223,63 +246,130 @@ final class CanvasView: PDFView {
         return false
     }
 
+    /// Takes the picture of the object and hides the original: from now on only the picture moves.
+    private func lift(_ a: PDFAnnotation, on page: PDFPage, keepOriginal: Bool) {
+        guard liveRect == nil else { return }
+        settle += 1
+        let image = AnnotationSnapshot.image(a, on: page, scale: scaleFactor * (window?.backingScaleFactor ?? 2))
+        overlay.update { overlay.setPreview(viewRect(a.bounds, on: page), image: image) }
+        guard !keepOriginal else { return }
+        lifted = a
+        a.shouldDisplay = false
+        annotationsChanged(on: page)
+    }
+
+    /// Shows the original again; the picture stays until PDFKit has drawn it at the new place.
+    private func drop(on page: PDFPage) {
+        liveRect = nil
+        if let a = lifted { a.shouldDisplay = true; lifted = nil; annotationsChanged(on: page) }
+        settle += 1
+        let mine = settle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self, self.settle == mine else { return }
+            self.overlay.update { self.overlay.setPreview(nil); self.overlay.setCover(nil) }
+        }
+    }
+
     override func mouseDragged(with event: NSEvent) {
         guard let drag, let page = dragPage else { return super.mouseDragged(with: event) }
         let p = convert(convert(event.locationInWindow, from: nil), to: page)
         switch drag {
         case .move(let a, let original, let start):
-            a.bounds = original.offsetBy(dx: p.x - start.x, dy: p.y - start.y)
-        case .resize(let t as TextLineAnnotation, let original, let anchor):
-            // text scales with the box (aspect kept), the corner opposite the handle stays put
-            let w = max(abs(p.x - anchor.x), 12)
-            t.setSize(max(resizeStartSize * w / max(original.width, 1), 3))
-            let size = t.frame(for: t.contents ?? "", baseline: .zero).size
-            t.bounds = CGRect(x: p.x >= anchor.x ? anchor.x : anchor.x - size.width, y: p.y >= anchor.y ? anchor.y : anchor.y - size.height,
-                              width: size.width, height: size.height)
+            if liveRect == nil, hypot(p.x - start.x, p.y - start.y) * scaleFactor < 1.5 { return }      // a click, not a drag
+            lift(a, on: page, keepOriginal: dragCopies && copies(a))
+            liveRect = original.offsetBy(dx: p.x - start.x, dy: p.y - start.y)
         case .resize(let a, let original, let anchor):
-            var w = abs(p.x - anchor.x), h = abs(p.y - anchor.y)
-            if a.type == "Stamp" {
-                let aspect = original.width / max(original.height, 1)
-                w = max(w, 12); h = w / aspect
-            } else { w = max(w, 8); h = max(h, 8) }
-            let x = p.x >= anchor.x ? anchor.x : anchor.x - w
-            let y = p.y >= anchor.y ? anchor.y : anchor.y - h
-            a.bounds = CGRect(x: x, y: y, width: w, height: h)
+            let new = resized(a, original: original, anchor: anchor, to: p)
+            lift(a, on: page, keepOriginal: false)
+            liveRect = new
+            // pictures and text scale; outlines keep their line width, so they are drawn again at the new size
+            if a.type != "Stamp", !(a is TextLineAnnotation), let copy = a.copy() as? PDFAnnotation {
+                copy.shouldDisplay = true
+                copy.bounds = new
+                let image = AnnotationSnapshot.image(copy, on: page, scale: scaleFactor * (window?.backingScaleFactor ?? 2))
+                overlay.update { overlay.setPreview(previewFrame(new, original: new, on: page), image: image) }
+            }
         case .ink(var pts):
             if let last = pts.last, hypot(p.x - last.x, p.y - last.y) < 1.2 / scaleFactor { return }
             pts.append(p); self.drag = .ink(pts)
         case .rect(let start, _):
             self.drag = .rect(start: start, current: p)
         case .line(let fit, let start, _, let copy):
+            if liveRect == nil, hypot(p.x - start.x, p.y - start.y) * scaleFactor < 1.5 { return }
+            if liveRect == nil { liftLine(fit, on: page) }
+            liveRect = fit.cover.offsetBy(dx: p.x - start.x, dy: p.y - start.y)
             self.drag = .line(fit, start: start, current: p, copy: copy)
         }
-        refresh()
+        updateOverlay()
+    }
+
+    /// Option-drag duplicates text boxes, and moved areas while the Move Area tool is active.
+    private func copies(_ a: PDFAnnotation) -> Bool {
+        a is TextLineAnnotation || ((a as? ImageStampAnnotation)?.image != nil && workspace?.tool == .region)
+    }
+
+    private func resized(_ a: PDFAnnotation, original: CGRect, anchor: CGPoint, to p: CGPoint) -> CGRect {
+        // measured along the reading direction, so sideways pages behave like upright ones
+        let turn = LineFitter.rotation((a as? TextLineAnnotation)?.angle ?? 0), back = turn.inverted()
+        let from = original.applying(back), fix = anchor.applying(back), to = p.applying(back)
+        var w = abs(to.x - fix.x), h = abs(to.y - fix.y)
+        if a.type == "Stamp" || a is TextLineAnnotation {           // aspect kept
+            w = max(w, 12)
+            h = w * from.height / max(from.width, 1)
+        } else { w = max(w, 8); h = max(h, 8) }
+        return CGRect(x: to.x >= fix.x ? fix.x : fix.x - w, y: to.y >= fix.y ? fix.y : fix.y - h, width: w, height: h).applying(turn)
+    }
+
+    private func liftLine(_ fit: LineFit, on page: PDFPage) {
+        settle += 1
+        let image = AnnotationSnapshot.image(rect: fit.cover, on: page, scale: scaleFactor * (window?.backingScaleFactor ?? 2)) { ctx in
+            guard let run = GlyphRun(fit.text, font: fit.font(for: fit.text) as CTFont, color: fit.style.color, kern: fit.kern) else { return }
+            ctx.concatenate(page.transform(for: .cropBox))
+            ctx.translateBy(x: fit.origin.x, y: fit.origin.y)
+            ctx.concatenate(LineFitter.rotation(fit.angle))
+            run.draw(in: ctx, at: .zero)
+        }
+        overlay.update { overlay.setPreview(viewRect(fit.cover, on: page), image: image) }
     }
 
     override func mouseUp(with event: NSEvent) {
         guard let drag, let page = dragPage, let ws = workspace, let file else { return super.mouseUp(with: event) }
         self.drag = nil
+        let live = liveRect
         switch drag {
-        case .resize(let t as TextLineAnnotation, let original, _):
-            let new = t.bounds, newSize = t.drawFont.pointSize, oldSize = resizeStartSize
-            if new == original && newSize == oldSize { select((t, page)); break }   // click on a handle without dragging
+        case .resize(let t as TextLineAnnotation, let original, let anchor):
+            guard let live, live != original else { drop(on: page); select((t, page)); break }      // a click on a handle
+            let turned = t.angle % 180 != 0
+            let factor = turned ? live.height / max(original.height, 1) : live.width / max(original.width, 1)
+            let oldSize = resizeStartSize, newSize = max(oldSize * factor, 3)
+            // the corner opposite the handle stays put while the box takes the exact size of the new text
+            t.setSize(newSize)
+            let size = t.frame(for: t.contents ?? "", baseline: .zero).size
+            t.setSize(oldSize)
+            let new = CGRect(x: live.minX >= anchor.x - 0.01 ? anchor.x : anchor.x - size.width,
+                             y: live.minY >= anchor.y - 0.01 ? anchor.y : anchor.y - size.height, width: size.width, height: size.height)
             file.perform(String(localized: "Resize Text"), redo: { t.setSize(newSize); t.bounds = new },
                          undo: { t.setSize(oldSize); t.bounds = original })
+            drop(on: page)
             select((t, page))
         case .move(let t as TextLineAnnotation, let original, _) where dragCopies:
-            let copy = t.duplicate()
-            copy.bounds = t.bounds
-            t.bounds = original
-            if copy.bounds != original { file.add(copy, to: page, name: String(localized: "Duplicate Text")); select((copy, page)) }
-        case .move(let s as ImageStampAnnotation, let original, _) where dragCopies && s.image != nil && ws.tool == .region:
-            let copy = ImageStampAnnotation(image: s.image!, bounds: s.bounds)
-            s.bounds = original
-            if copy.bounds != original { file.add(copy, to: page, name: String(localized: "Duplicate")); select((copy, page)) }
-            else { select((s, page)) }
+            if let live, live != original {
+                let copy = t.duplicate()
+                copy.bounds = live
+                file.add(copy, to: page, name: String(localized: "Duplicate Text"))
+                select((copy, page))
+            }
+            drop(on: page)
+        case .move(let s as ImageStampAnnotation, let original, _) where dragCopies && copies(s):
+            if let live, live != original {
+                let copy = ImageStampAnnotation(image: s.image!, bounds: live)
+                file.add(copy, to: page, name: String(localized: "Duplicate"))
+                select((copy, page))
+            } else { select((s, page)) }
+            drop(on: page)
         case .move(let a, let original, _), .resize(let a, let original, _):
-            let new = a.bounds
-            a.bounds = original
-            file.move(a, from: original, to: new)
+            if let live { file.move(a, from: original, to: live) }
+            drop(on: page)
             select((a, page))
         case .ink(let pts):
             if let a = Annotate.ink(points: pts, color: ws.color, width: ws.lineWidth) { file.add(a, to: page, name: String(localized: "Draw")) }
@@ -287,11 +377,12 @@ final class CanvasView: PDFView {
             let r = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(s.x - c.x), height: abs(s.y - c.y))
             finishRect(r, start: s, end: c, on: page)
         case .line(let fit, let s, let c, let copy):
-            if hypot(c.x - s.x, c.y - s.y) > 2 / max(scaleFactor, 0.1) {
+            if live != nil, hypot(c.x - s.x, c.y - s.y) > 2 / max(scaleFactor, 0.1) {
                 placeLine(fit, on: page, offset: CGVector(dx: c.x - s.x, dy: c.y - s.y), copy: copy)
             }
+            drop(on: page)
         }
-        refresh()
+        updateOverlay()
     }
 
     private func finishRect(_ r: CGRect, start: CGPoint, end: CGPoint, on page: PDFPage) {
@@ -333,8 +424,7 @@ final class CanvasView: PDFView {
         var style = FontMatcher.style(near: p, on: page) ?? FontMatcher.fallback
         if let f = ws.fontOverride { style.font = f }
         let text = Date().formatted(date: .numeric, time: .omitted)
-        let h = Annotate.measure(text, font: style.font, width: nil).height
-        let box = Annotate.textBox(text, origin: CGPoint(x: p.x, y: p.y - h), font: style.font, color: style.color)
+        let box = Annotate.textBox(text, topLeft: p, on: page, font: style.font, color: style.color)
         file.add(box, to: page, name: "Add Date")
         ws.tool = .browse
         select((box, page))
@@ -362,6 +452,13 @@ final class CanvasView: PDFView {
         clearSelection()
     }
 
+    /// The selected text as redaction marks (Redact tool, or the bar's button for a selection made before).
+    func redactSelection() {
+        guard let file, let sel = currentSelection, !(sel.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        file.add(Annotate.redactionMarks(sel), name: String(localized: "Mark for Redaction"))
+        clearSelection()
+    }
+
     // MARK: Placing images and signatures
 
     func place(_ stamp: ImageStampAnnotation, on page: PDFPage, name: String) {
@@ -383,8 +480,8 @@ final class CanvasView: PDFView {
         guard let target = page ?? currentPage ?? document?.page(at: 0) else { return }
         let box = target.bounds(for: .cropBox)
         let center = p ?? CGPoint(x: box.midX, y: box.midY)
-        let width = min(CGFloat(cg.width), box.width * 0.5)
-        place(Annotate.imageStamp(cg, center: center, width: max(width, 40)), on: target, name: String(localized: "Add Image"))
+        let width = min(CGFloat(cg.width), PageGeometry.displaySize(target).width * 0.5)
+        place(Annotate.imageStamp(cg, center: center, width: max(width, 40), on: target), on: target, name: String(localized: "Add Image"))
     }
 
     @objc func paste(_ sender: Any?) {
@@ -418,7 +515,7 @@ final class CanvasView: PDFView {
         case 51, 117:                                                    // delete / forward delete
             if let l = lineSelection {
                 file?.add(Annotate.cover(l.fit.cover, color: l.fit.background), to: l.page, name: String(localized: "Delete Text"))
-                lineSelection = nil; refresh()
+                lineSelection = nil; updateOverlay()
             } else if selected != nil { deleteSelection() } else { super.keyDown(with: event) }
         case 36, 76:                                                     // return: edit the picked text
             if let l = lineSelection { beginEditing(lineFit: l.fit, page: l.page) }
@@ -426,9 +523,11 @@ final class CanvasView: PDFView {
             else { super.keyDown(with: event) }
         case 53: lineSelection = nil; select(nil); workspace?.tool = .browse    // escape
         case let k where arrows[k] != nil:                               // arrows nudge (shift: 10 pt)
-            let d = arrows[k]!
+            // "up" is up for the reader, also on sideways pages
+            let page = lineSelection?.page ?? selected?.page
+            let v = CGPoint(x: arrows[k]!.dx, y: arrows[k]!.dy).applying(LineFitter.rotation(page?.rotation ?? 0)), d = CGVector(dx: v.x, dy: v.y)
             if let l = lineSelection { placeLine(l.fit, on: l.page, offset: d, copy: false) }
-            else if let s = selected { file?.move(s.annotation, from: s.annotation.bounds, to: s.annotation.bounds.offsetBy(dx: d.dx, dy: d.dy)); refresh() }
+            else if let s = selected { file?.move(s.annotation, from: s.annotation.bounds, to: s.annotation.bounds.offsetBy(dx: d.dx, dy: d.dy)); updateOverlay() }
             else { super.keyDown(with: event) }
         default: super.keyDown(with: event)
         }
@@ -463,7 +562,7 @@ final class CanvasView: PDFView {
                 lineSelection = (fit, page)
                 if event.clickCount >= 2 { beginEditing(lineFit: fit, page: page); return }
                 drag = .line(fit, start: p, current: p, copy: dragCopies)
-                refresh()
+                updateOverlay()
                 return
             }
         }
@@ -514,13 +613,12 @@ final class CanvasView: PDFView {
 
     private func beginEditing(newAt p: CGPoint, style: TextStyle, page: PDFPage) {
         let size = Annotate.measure(" ", font: style.font, width: nil)
-        let rect = CGRect(x: p.x, y: p.y - size.height, width: max(size.width, 60), height: size.height)
+        let turn = LineFitter.rotation(page.rotation), c = p.applying(turn.inverted())
+        let rect = CGRect(x: c.x, y: c.y - size.height, width: max(size.width, 60), height: size.height).applying(turn)
         startEditor(InlineEditor(text: "", font: style.font, color: style.color, background: nil, multiline: true),
                     rect: rect, page: page) { [weak self] text in
             guard let self, let text, !text.isEmpty, let file = self.file else { return }
-            let box = Annotate.textBox(text, origin: CGPoint(x: rect.minX, y: p.y - Annotate.measure(text, font: style.font, width: nil).height),
-                                       font: style.font, color: style.color)
-            file.add(box, to: page, name: String(localized: "Add Text"))
+            file.add(Annotate.textBox(text, topLeft: p, on: page, font: style.font, color: style.color), to: page, name: String(localized: "Add Text"))
         }
     }
 
@@ -529,23 +627,30 @@ final class CanvasView: PDFView {
         workspace?.detectedStyle = style
         let old = a.contents ?? "", oldBounds = a.bounds
         a.shouldDisplay = false
+        annotationsChanged(on: page)
         startEditor(InlineEditor(text: old, font: style.font, color: style.color, background: nil, multiline: true),
                     rect: a.bounds, page: page) { [weak self] text in
             a.shouldDisplay = true
             guard let self, let text, let file = self.file else { self?.refresh(); return }
             if text.isEmpty { file.remove(a, from: page); return }
             guard text != old else { self.refresh(); return }
-            let size = Annotate.measure(text, font: style.font, width: nil)
-            var new = CGRect(x: oldBounds.minX, y: oldBounds.maxY - size.height, width: max(size.width, oldBounds.width), height: size.height)
-            if let t = a as? TextLineAnnotation { new = t.frame(for: text, baseline: t.baseline) }
-            file.perform(String(localized: "Edit Text"), redo: { a.contents = text; a.bounds = new },
-                         undo: { a.contents = old; a.bounds = oldBounds })
+            if let t = a as? TextLineAnnotation {
+                let new = t.frame(for: text, baseline: t.baseline)
+                file.perform(String(localized: "Edit Text"), redo: { t.contents = text; t.bounds = new },
+                             undo: { t.contents = old; t.bounds = oldBounds })
+            } else {
+                // A box from a reopened file: PDFKit would lay new text out in page direction (sideways on turned pages)
+                let turn = LineFitter.rotation(page.rotation), r = oldBounds.applying(turn.inverted())
+                let box = Annotate.textBox(text, topLeft: CGPoint(x: r.minX, y: r.maxY).applying(turn), on: page, font: style.font, color: style.color)
+                file.perform(String(localized: "Edit Text"), redo: { page.removeAnnotation(a); page.addAnnotation(box) },
+                             undo: { page.removeAnnotation(box); page.addAnnotation(a) })
+            }
         }
     }
 
     private func beginEditing(lineFit fit: LineFit, page: PDFPage) {
         lineSelection = nil
-        refresh()
+        updateOverlay()
         startEditor(InlineEditor(text: fit.text, font: fit.style.font, color: fit.style.color, background: fit.background, multiline: false),
                     rect: fit.cover, page: page) { [weak self] new in
             guard let self, let file = self.file, let new, new != fit.text else { return }
@@ -559,7 +664,8 @@ final class CanvasView: PDFView {
 
     private func beginEditing(note a: PDFAnnotation, on page: PDFPage) {
         let font = NSFont.systemFont(ofSize: 13)
-        let rect = CGRect(x: a.bounds.maxX + 4, y: a.bounds.minY - 40, width: 180, height: 56)
+        let turn = LineFitter.rotation(page.rotation), n = a.bounds.applying(turn.inverted())
+        let rect = CGRect(x: n.maxX + 4, y: n.minY - 40, width: 180, height: 56).applying(turn)
         startEditor(InlineEditor(text: "", font: font, color: .black, background: NSColor(srgbRed: 1, green: 0.97, blue: 0.72, alpha: 1), multiline: true),
                     rect: rect, page: page) { [weak self] text in
             guard let text else { self?.file?.remove(a, from: page); return }
@@ -583,68 +689,66 @@ final class CanvasView: PDFView {
 
     func commitEditor() { editor?.finish(apply: true) }
 
-    // MARK: Drawing overlays
+    // MARK: Overlay
 
-    override func draw(_ page: PDFPage, to context: CGContext) {
-        super.draw(page, to: context)
-        let k = 1 / max(scaleFactor, 0.01)
-        context.saveGState()
-        if let s = selected, s.page === page {
-            context.setStrokeColor(NSColor.controlAccentColor.cgColor)
-            context.setLineWidth(1.5 * k)
-            context.stroke(s.annotation.bounds.insetBy(dx: -1 * k, dy: -1 * k))
-            if Annotate.isResizable(s.annotation) {
-                for h in handles(for: s.annotation) {
-                    let r = CGRect(x: h.x - 4 * k, y: h.y - 4 * k, width: 8 * k, height: 8 * k)
-                    context.setFillColor(NSColor.white.cgColor); context.fill(r)
-                    context.setStrokeColor(NSColor.controlAccentColor.cgColor); context.stroke(r)
-                }
-            }
-        }
-        if let l = lineSelection, l.page === page {
-            context.setStrokeColor(NSColor.controlAccentColor.cgColor)
-            context.setLineWidth(1.5 * k)
-            context.stroke(l.fit.cover.insetBy(dx: -1 * k, dy: -1 * k))
-        }
-        if dragPage === page, let drag, case .line(let fit, let s, let c, let copy) = drag, hypot(c.x - s.x, c.y - s.y) > 0 {
-            if !copy { context.setFillColor(fit.background.cgColor); context.fill(fit.cover) }
-            if let run = GlyphRun(fit.text, font: fit.font(for: fit.text) as CTFont, color: fit.style.color, kern: fit.kern) {
-                context.saveGState()
-                context.translateBy(x: fit.origin.x + c.x - s.x, y: fit.origin.y + c.y - s.y)
-                context.concatenate(LineFitter.rotation(fit.angle))
-                run.draw(in: context, at: .zero)
-                context.restoreGState()
-            }
-        }
-        if dragPage === page, let drag, let ws = workspace {
+    private func viewRect(_ r: CGRect, on page: PDFPage) -> CGRect { previewFrame(r, original: r, on: page) }
+
+    /// Place of the preview picture: its margin scales with the object while resizing.
+    private func previewFrame(_ r: CGRect, original o: CGRect, on page: PDFPage) -> CGRect {
+        let v = convert(r, from: page), m = AnnotationSnapshot.margin * scaleFactor
+        let from = convert(o, from: page)
+        return v.insetBy(dx: -m * v.width / max(from.width, 0.1), dy: -m * v.height / max(from.height, 0.1))
+    }
+
+    /// Frame, handles and drag picture at their current places. Cheap: only moves layers.
+    func updateOverlay() {
+        let k = scaleFactor
+        overlay.update {
+            // 1. selection frame
+            if let s = selected, s.page.document != nil {
+                let r = (drag != nil ? liveRect : nil) ?? s.annotation.bounds
+                overlay.setFrame(convert(r, from: s.page), handles: Annotate.isResizable(s.annotation) ? handles(for: r).map { convert($0, from: s.page) } : [])
+            } else if let l = lineSelection {
+                overlay.setFrame(convert(liveRect ?? l.fit.cover, from: l.page))
+            } else { overlay.setFrame(nil) }
+            // 2. what is being dragged
+            guard let drag, let page = dragPage, let ws = workspace else { return overlay.setShape(nil) }
+            var onPage = CGAffineTransform.identity                        // page space -> view
+            let o = convert(CGPoint.zero, from: page), x = convert(CGPoint(x: 1000, y: 0), from: page), y = convert(CGPoint(x: 0, y: 1000), from: page)
+            onPage = CGAffineTransform(a: (x.x - o.x) / 1000, b: (x.y - o.y) / 1000, c: (y.x - o.x) / 1000, d: (y.y - o.y) / 1000, tx: o.x, ty: o.y)
             switch drag {
-            case .ink(let pts) where pts.count > 1:
-                context.setStrokeColor(ws.color.cgColor); context.setLineWidth(ws.lineWidth)
-                context.setLineCap(.round); context.setLineJoin(.round)
-                context.addPath(Annotate.smoothPath(pts).cgPath); context.strokePath()
+            case .move(_, let original, _), .resize(_, let original, _):
+                if let r = liveRect {
+                    let outline: Bool = if case .resize(let a, _, _) = drag { a.type != "Stamp" && !(a is TextLineAnnotation) } else { false }
+                    overlay.setPreview(previewFrame(r, original: outline ? r : original, on: page))
+                }
+            case .line(let fit, _, _, let copy):
+                if let r = liveRect {
+                    overlay.setPreview(viewRect(r, on: page))
+                    overlay.setCover(copy ? nil : convert(fit.cover, from: page), color: fit.background)
+                }
+            case .ink(let pts):
+                guard pts.count > 1 else { return }
+                overlay.setShape(Annotate.smoothPath(pts).cgPath.copy(using: &onPage), stroke: ws.color, width: ws.lineWidth * k)
             case .rect(let s, let c):
                 let r = CGRect(x: min(s.x, c.x), y: min(s.y, c.y), width: abs(s.x - c.x), height: abs(s.y - c.y))
+                let v = convert(r, from: page)
                 switch ws.tool {
-                case .redact:
-                    context.setFillColor(NSColor.black.withAlphaComponent(0.55).cgColor); context.fill(r)
+                case .redact: overlay.setShape(CGPath(rect: v, transform: nil), fill: .black.withAlphaComponent(0.55))
                 case .crop:
-                    context.setFillColor(NSColor.black.withAlphaComponent(0.35).cgColor)
-                    let box = page.bounds(for: .cropBox)
-                    context.fill(box)
-                    context.setBlendMode(.clear); context.fill(r); context.setBlendMode(.normal)
-                    context.setStrokeColor(NSColor.white.cgColor); context.setLineWidth(1.5 * k); context.stroke(r)
+                    let path = CGMutablePath()
+                    path.addRect(convert(page.bounds(for: .cropBox), from: page)); path.addRect(v)
+                    overlay.setShape(path, stroke: .white, width: 1.5, fill: .black.withAlphaComponent(0.35), evenOdd: true)
                 case .region:
-                    context.setFillColor(NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor); context.fill(r)
-                    context.setStrokeColor(NSColor.controlAccentColor.cgColor); context.setLineWidth(1.5 * k)
-                    context.setLineDash(phase: 0, lengths: [5 * k, 3 * k]); context.stroke(r)
-                default:
-                    let a = Annotate.shape(ws.shape, from: s, to: c, color: ws.color, width: ws.lineWidth, fill: shapeFill(ws))
-                    a.draw(with: .cropBox, in: context)
+                    overlay.setShape(CGPath(rect: v, transform: nil), stroke: .controlAccentColor, width: 1.5, fill: .controlAccentColor.withAlphaComponent(0.08), dash: [5, 3])
+                case .shape:
+                    guard hypot(r.width, r.height) > 1 else { return }
+                    overlay.setShape(Annotate.outline(ws.shape, from: s, to: c, width: ws.lineWidth).copy(using: &onPage), stroke: ws.color,
+                                     width: ws.lineWidth * k, fill: ws.shape == .arrow || ws.shape == .line ? nil : shapeFill(ws))
+                default: overlay.setShape(nil)
                 }
-            default: break
             }
         }
-        context.restoreGState()
     }
 }
 

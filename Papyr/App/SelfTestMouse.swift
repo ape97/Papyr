@@ -58,6 +58,10 @@ enum SelfTestMouse {
             canvas.mouseUp(with: mouse(.leftMouseUp, CGPoint(x: p.x + d.dx, y: p.y + d.dy), flags, clicks: clicks))
         }
 
+        func press(at p: CGPoint, flags: NSEvent.ModifierFlags = []) { canvas.mouseDown(with: mouse(.leftMouseDown, p, flags, clicks: 1)) }
+        func dragTo(_ p: CGPoint) { canvas.mouseDragged(with: mouse(.leftMouseDragged, p, [], clicks: 1)) }
+        func release(at p: CGPoint) { canvas.mouseUp(with: mouse(.leftMouseUp, p, [], clicks: 1)) }
+
         // Keys go straight to the view/editor: the menu and performKeyEquivalent routes are not covered here.
         func key(_ code: UInt16, _ chars: String = "", flags: NSEvent.ModifierFlags = [], to view: NSResponder? = nil) {
             let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,

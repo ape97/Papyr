@@ -209,12 +209,17 @@ enum PageTools {
     /// Free-text font sizes follow the scale. Not turned with a /Rotate: the text of free-text notes, form field
     /// contents and annotations drawn only from their own appearance stream (stamps, signatures); their box is mapped,
     /// their drawing stays upright.
-    static func reattach(from old: PDFPage, to new: PDFPage, place: CGAffineTransform, keep: ((CGRect) -> Bool)? = nil) {
+    static func reattach(from old: PDFPage, to new: PDFPage, place: CGAffineTransform = .identity, keep: ((CGRect) -> Bool)? = nil,
+                         only: ((PDFAnnotation) -> Bool)? = nil) {
         let full = displayTransform(old).concatenating(place)
         let k = min(hypot(place.a, place.b), hypot(place.c, place.d))
         for a in old.annotations {
             if let keep, !keep(PageGeometry.toDisplay(a.bounds, on: old)) { continue }
-            guard let c = a.copy() as? PDFAnnotation else { continue }
+            if let only, !only(a) { continue }
+            guard let c = Annotate.clone(a) else { continue }
+            if let text = c as? TextLineAnnotation {                     // our own text turns with the page
+                text.angle = ((text.angle + Int((atan2(full.b, full.a) * 2 / .pi).rounded()) * 90) % 360 + 360) % 360
+            }
             let nb = a.bounds.applying(full)
             // ink, line and quad points are relative to the bounds origin: old local -> page -> new page -> new local
             let local = CGAffineTransform(translationX: a.bounds.minX, y: a.bounds.minY).concatenating(full)
