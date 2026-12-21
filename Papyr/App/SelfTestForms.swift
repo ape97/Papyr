@@ -206,6 +206,9 @@ enum SelfTestForms {
         detection(check)
         await filling(check)
         await widgets(check)
+        await swapping(check)
+        await limits(check)
+        await others(check)
     }
 
     private static func labels(_ check: (Bool, String) -> Void) {
@@ -222,6 +225,14 @@ enum SelfTestForms {
             ("Name des Kindes", nil), ("Name of employer", nil), ("Anschrift des Arbeitgebers", nil), ("Vorname der Mutter", nil), ("Child's name", nil),
             ("Name des Vereins", nil), ("Emergency contact phone", nil), ("Geburtsort", nil), ("Place of birth", nil), ("Kontonummer", nil),
             ("Betrag in Euro", nil), ("Bitte beschreiben Sie hier ausführlich den Hergang mit Datum und Ort", nil), ("Lastschrift", nil),
+            // other people
+            ("Vorname des Ehemanns", nil), ("Name der Ehefrau", nil), ("Name, Vorname (Sohn)", nil), ("Name der Tochter", nil),
+            ("Lebenspartner: Vorname", nil), ("Wife's first name", nil), ("Husband's name", nil), ("Son's first name", nil),
+            ("Daughter's name", nil), ("Vorname der Person", .givenName),
+            // today and full name only when nothing else is asked
+            ("Middle name", nil), ("Datum der Geburt", .birthday), ("Datum der Eheschließung", nil), ("Date of accident", nil),
+            ("Expiry date", nil), ("Name of the product", nil), ("Datum (TT.MM.JJJJ)", .today), ("Date of signature", .today),
+            ("Today's date", .today), ("Name (in Druckbuchstaben)", .fullName), ("Name des Antragstellers", .fullName), ("1. Name", .fullName),
         ]
         let wrong = table.filter { ContactLabel.match($0.0) != $0.1 }.map { "\($0.0)->\(ContactLabel.match($0.0)?.rawValue ?? "-")" }
         check(wrong.isEmpty, "forms: label matching, \(table.count) labels \(wrong)")
@@ -337,7 +348,9 @@ enum SelfTestForms {
         guard let first = fields.first(where: { $0.detail == .givenName }) else { check(false, "forms: first name field"); return }
         check(ws.forms.click(CGPoint(x: first.rect.midX, y: first.rect.midY), on: p), "forms: click on a field opens it")
         let editor = view.subviews.compactMap { $0 as? InlineEditor }.first
-        check(editor != nil && view.subviews.count >= 2, "forms: editor and suggestions shown")
+        let popover = ws.forms.popover
+        check(editor != nil && popover?.superview === view && (popover?.frame.width ?? 0) >= 200 && (popover?.frame.height ?? 0) > 10,
+              "forms: editor and suggestions shown")
         check(ws.forms.suggestions(for: first, on: p).first?.value == "Erika", "forms: suggestion is the first name")
         editor?.string = "Erika"
         editor?.doCommand(by: #selector(NSResponder.insertTab(_:)))
@@ -403,5 +416,141 @@ enum SelfTestForms {
         check(p.annotations.allSatisfy { ($0.widgetStringValue ?? "").isEmpty || $0.widgetFieldType == .button }
               && p.annotations.first { $0.fieldName == "news" }?.buttonWidgetState == .offState, "forms: undo empties the widgets")
         view.document = nil
+    }
+
+    // MARK: Pages swapped by auto OCR
+
+    private static func contents(_ page: PDFPage?) -> [String] { page?.annotations.compactMap(\.contents) ?? [] }
+
+    private static func swapping(_ check: (Bool, String) -> Void) async {
+        let scan = scanned(page(a4) { _ = german($0, a4) })
+        let data = PDFDocument()
+        data.insert(scan, at: 0)
+        let bytes = data.dataRepresentation()!
+        // editor opened while the page is being recognized (type), and before the pass reaches it (leave unchanged)
+        for typing in [true, false] {
+            let document = PDFDocument(data: bytes)!
+            keep.append(document)
+            let p = document.page(at: 0)!
+            let (ws, view, um) = window(p)
+            um.groupsByEvent = true
+            ws.tool = .fill
+            ws.forms.typed = me
+            await ws.forms.settle()
+            guard let first = ws.forms.fields(on: p)?.first(where: { $0.detail == .givenName }) else { check(false, "forms: field on a scan"); return }
+            let at = CGPoint(x: first.rect.midX, y: first.rect.midY)
+            if typing {
+                ws.startAutoOCR()
+                for _ in 0..<1000 where ws.autoOCR?.startOrder.isEmpty != false { await Task.yield() }
+            }
+            _ = ws.forms.click(at, on: p)
+            guard let editor = view.subviews.compactMap({ $0 as? InlineEditor }).first else { check(false, "forms: editor on a scan"); return }
+            if typing {
+                // the progress chip clears once the recognized page has been dealt with
+                for _ in 0..<600 where ws.ocrProgress != nil { try? await Task.sleep(for: .milliseconds(50)) }
+                check(ws.ocrProgress == nil && ws.file.pdf.page(at: 0) === p, "forms: a result arriving under an open editor is not swapped in")
+                editor.string = "Typed"
+                view.commitEditor()
+                check(contents(ws.file.pdf.page(at: 0)).contains("Typed"), "forms: text typed during OCR reaches the document")
+            } else {
+                ws.startAutoOCR()
+                await ws.autoOCR?.drain()
+                check(ws.file.pdf.page(at: 0) === p, "forms: auto OCR leaves the page with an open editor alone")
+                view.commitEditor()
+                for _ in 0..<200 where ws.file.pdf.page(at: 0) === p { try? await Task.sleep(for: .milliseconds(50)) }
+                let new = ws.file.pdf.page(at: 0)!
+                await ws.forms.settle()
+                check(new !== p && ws.forms.fields(on: new)?.isEmpty == false, "forms: the page is recognized once the editor closes and its fields are found again")
+            }
+            ws.stopAutoOCR()
+            view.document = nil
+        }
+
+        let old = page(a4) { _ = german($0, a4) }, new = page(a4) { _ = german($0, a4) }
+        let (ws, view, um) = window(old)
+        um.groupsByEvent = true
+        ws.forms.typed = me
+        let run = Task { await ws.forms.fillAll() }
+        for _ in 0..<1000 where !ws.forms.searching { await Task.yield() }
+        let swapped = ws.forms.searching && ws.file.replaceSilently(old, with: new)
+        let n = await run.value
+        let written = contents(ws.file.pdf.page(at: 0)).count
+        check(swapped && n > 0 && written == n && old.annotations.isEmpty,
+              "forms: fill all follows a page swapped during the analysis (swapped \(swapped), \(written) of \(n) in the document)")
+        view.document = nil
+    }
+
+    // MARK: Limited and foreign fields
+
+    private static func widget(_ type: PDFAnnotationWidgetSubtype, _ name: String, _ r: CGRect, on page: PDFPage, _ set: (PDFAnnotation) -> Void = { _ in }) {
+        let a = PDFAnnotation(bounds: r, forType: .widget, withProperties: nil)
+        a.widgetFieldType = type
+        a.fieldName = name
+        set(a)
+        page.addAnnotation(a)
+    }
+
+    /// Fill All on a fresh window; returns the count and the values written into widgets, by name.
+    private static func fill(_ page: PDFPage) async -> (n: Int, values: [String: String], ws: Workspace, view: CanvasView) {
+        let (ws, view, um) = window(page)
+        um.groupsByEvent = true
+        ws.forms.typed = me
+        let n = await ws.forms.fillAll()
+        let widgets = page.annotations.filter { $0.type == "Widget" }
+        let values = Dictionary(widgets.compactMap { a in a.fieldName.map { ($0, a.widgetStringValue ?? "") } }, uniquingKeysWith: { a, _ in a })
+        return (n, values, ws, view)
+    }
+
+    private static func limits(_ check: (Bool, String) -> Void) async {
+        let p = page(a4) { pen in
+            pen.text("Geburtsdatum", 50, 700); pen.text("City", 50, 670)
+            pen.text("Geburtsdatum", 50, 604); for i in 0..<8 { pen.box(170 + CGFloat(i) * 16, 600, 16, 18) }
+            pen.text("Wohnort", 50, 564); for i in 0..<4 { pen.box(170 + CGFloat(i) * 16, 560, 16, 18) }
+        }
+        widget(.text, "born", CGRect(x: 170, y: 696, width: 200, height: 18), on: p) { $0.maximumLength = 8 }
+        widget(.text, "town", CGRect(x: 170, y: 666, width: 200, height: 18), on: p) { $0.maximumLength = 5 }
+        let r = await fill(p)
+        check(r.values["born"] == "01021980" && r.values["town"] == "", "forms: maxLength takes a date without dots and cuts nothing off (\(r.values))")
+        let flat = p.annotations.filter { $0.type != "Widget" }.compactMap(\.contents)
+        check(r.n == 2 && flat == ["01021980"], "forms: comb boxes take a date without dots and stay empty when too short (\(r.n): \(flat))")
+        r.view.document = nil
+
+        // drop-down lists take their own options only
+        let c = page(a4) { pen in pen.text("Country", 50, 700); pen.text("Email", 50, 670) }
+        widget(.choice, "country", CGRect(x: 170, y: 696, width: 200, height: 18), on: c) { $0.choices = ["France", "Spain"] }
+        widget(.text, "email", CGRect(x: 170, y: 666, width: 200, height: 18), on: c)
+        let l = await fill(c)
+        check(l.n == 1 && l.values["country"] == "" && l.values["email"] == me.email, "forms: fill all leaves a drop-down list alone (\(l.n): \(l.values))")
+        l.view.document = nil
+
+        // read-only and hidden widgets are no blank lines either
+        let h = page(a4) { pen in
+            pen.text("Vorname:", 40, 700); pen.line(130, 698, 340, 698)
+            pen.text("Nachname:", 40, 660); pen.line(130, 658, 340, 658)
+        }
+        check(FormDetector.detect(h).count == 2, "forms: two lines before the widgets cover them")
+        widget(.text, "locked", CGRect(x: 130, y: 698, width: 210, height: 16), on: h) { $0.isReadOnly = true }
+        widget(.text, "hidden", CGRect(x: 130, y: 658, width: 210, height: 16), on: h) { $0.shouldDisplay = false }
+        let under = FormDetector.detect(h)
+        check(under.isEmpty, "forms: nothing detected where read-only or hidden widgets sit (\(under.map(\.label)))")
+    }
+
+    private static func others(_ check: (Bool, String) -> Void) async {
+        let p = page(a4) { pen in
+            func row(_ label: String, _ y: CGFloat) { pen.text(label, 40, y); pen.line(140, y - 2, 350, y - 2) }
+            func heading(_ s: String, _ y: CGFloat) { pen.text(s, 40, y, 14, font: "Helvetica-Bold") }
+            pen.text("Anmeldung zum Kurs", 40, 800, 18, font: "Helvetica-Bold")
+            row("Vorname:", 760)
+            heading("Angaben zum Kind", 724); row("Vorname:", 696); row("Name:", 668)
+            heading("Angaben zur Person", 632); row("Telefon:", 604)
+            heading("Employer", 568); row("Street address", 540); row("City:", 512)
+        }
+        let r = await fill(p)
+        let written = contents(p).sorted()
+        check(written == ["030 000000", "Erika"], "forms: fill all skips sections about other people until the next heading (\(written))")
+        let child = (r.ws.forms.fields(on: p) ?? []).filter { $0.detail == .givenName }
+        check(child.count == 2 && r.ws.forms.suggestions(for: child[1], on: p).first?.value == "Erika",
+              "forms: a field in such a section still offers its suggestion on click")
+        r.view.document = nil
     }
 }

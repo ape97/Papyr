@@ -18,6 +18,8 @@ final class AutoOCR {
     let file: PDFFile
     var currentPage: () -> Int = { 0 }
     var isPaused: () -> Bool = { false }
+    /// A page with an open editor is not swapped: what is being typed would land on the old page object.
+    var isEditing: (PDFPage) -> Bool = { _ in false }
     /// (done, total) while work is pending, nil when finished.
     var onProgress: ((Int, Int)?) -> Void = { _ in }
     var swap: (PDFPage, PDFPage) -> Bool
@@ -101,6 +103,8 @@ final class AutoOCR {
         let id = ObjectIdentifier(r.page)
         defer { finished += 1 }
         guard let data = r.data, let new = PDFDocument(data: data)?.page(at: 0) else { return }
+        // Recognized again once the editor is closed (the canvas kicks then).
+        if isEditing(r.page) { handled.remove(id); return }
         // The user touched the page meanwhile: drop the result and look at the page again later.
         if r.page.annotations.count != r.annotations || isPaused() {
             if retries[id, default: 0] < 2 { retries[id, default: 0] += 1; handled.remove(id) }
@@ -123,7 +127,7 @@ final class AutoOCR {
             for index in d == 0 ? [c] : [c + d, c - d] where index >= 0 && index < n {
                 guard let page = pdf.page(at: index) else { continue }
                 let id = ObjectIdentifier(page)
-                if handled.contains(id) { continue }
+                if handled.contains(id) || isEditing(page) { continue }
                 handled.insert(id)
                 if file.isTouched(page) || OCR.hasText(page) { continue }
                 total += 1

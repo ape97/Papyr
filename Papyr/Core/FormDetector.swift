@@ -16,6 +16,8 @@ struct FormField {
     var cells = 0                    // comb: number of boxes
     var textSize: CGFloat = 0        // typical text size of the page, 0 unknown
     var widget: PDFAnnotation?
+    /// Stands in a part of the form about someone else: never filled automatically.
+    var otherPerson = false
 }
 
 extension PageGeometry {
@@ -44,13 +46,15 @@ enum FormDetector {
         var rotation: Int
         var words: [OCRLine]         // upright page space; empty for scans
         var widgets: [Widget]
+        var occupied: [CGRect]       // upright: every widget, also read-only and hidden ones
     }
 
     struct Widget {
         var rect: CGRect             // upright page space
         var kind: FieldKind
         var names: [String]          // alternate name, field name
-        var annotation: PDFAnnotation
+        var annotation: PDFAnnotation   // only handed back, never read off the main thread
+        var bounds: CGRect              // page space
         var cells: Int
     }
 
@@ -61,8 +65,11 @@ enum FormDetector {
     static func input(_ page: PDFPage) -> Input? {
         guard let ref = page.pageRef else { return nil }
         let box = page.bounds(for: .cropBox)
-        var widgets: [Widget] = []
-        for a in page.annotations where a.type == "Widget" && a.shouldDisplay && !a.isReadOnly {
+        var widgets: [Widget] = [], occupied: [CGRect] = []
+        for a in page.annotations where a.type == "Widget" {
+            let rect = PageGeometry.toDisplay(a.bounds, on: page)
+            if !rect.isEmpty { occupied.append(rect) }
+            guard a.shouldDisplay, !a.isReadOnly else { continue }
             let kind: FieldKind
             switch a.widgetFieldType {
             case .button:
@@ -74,10 +81,10 @@ enum FormDetector {
             }
             let alternate = a.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/TU")) as? String
             let name = a.fieldName.map { $0.replacing(/([a-z])([A-Z])/, with: { "\($0.1) \($0.2)" }) }
-            widgets.append(Widget(rect: PageGeometry.toDisplay(a.bounds, on: page), kind: kind, names: [alternate, name].compactMap { $0 },
-                                  annotation: a, cells: kind == .comb ? a.maximumLength : 0))
+            widgets.append(Widget(rect: rect, kind: kind, names: [alternate, name].compactMap { $0 },
+                                  annotation: a, bounds: a.bounds, cells: kind == .comb ? a.maximumLength : 0))
         }
-        return Input(ref: ref, box: box, rotation: page.rotation, words: words(page), widgets: widgets)
+        return Input(ref: ref, box: box, rotation: page.rotation, words: words(page), widgets: widgets, occupied: occupied)
     }
 
     /// Words of the text layer with their boxes; fill characters ("____", "....") and box glyphs are dropped.
@@ -129,7 +136,7 @@ enum FormDetector {
 
     /// Gray picture of the upright page.
     private static func picture(_ input: Input, size: CGSize, scale: CGFloat) -> CGContext? {
-        let w = max(Int(size.width * scale), 1), h = max(Int(size.height * scale), 1)
+        let w = PageGeometry.pixels(size.width * scale), h = PageGeometry.pixels(size.height * scale)
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
         ctx.setFillColor(gray: 1, alpha: 1)
@@ -295,7 +302,7 @@ enum FormDetector {
         }
         found += lineFields.map(\.field)
 
-        widgetFields += found.filter { f in !input.widgets.contains { $0.rect.insetBy(dx: -4, dy: -4).intersects(f.rect.insetBy(dx: 2, dy: 2)) } }
+        widgetFields += found.filter { f in !input.occupied.contains { $0.insetBy(dx: -4, dy: -4).intersects(f.rect.insetBy(dx: 2, dy: 2)) } }
         var all = widgetFields
         // next to a first-name field a bare "Name" is the family name
         if all.contains(where: { $0.detail == .givenName }) {
@@ -303,16 +310,38 @@ enum FormDetector {
                 all[i].detail = .familyName
             }
         }
+        markOtherSections(&all, text: text, body: body)
         // reading order, then back into page space
         all.sort { abs($0.rect.midY - $1.rect.midY) > 8 ? $0.rect.midY > $1.rect.midY : $0.rect.minX < $1.rect.minX }
         let back = PageGeometry.displayTransform(box: input.box, rotation: input.rotation).inverted()
         return all.map { f in
             var f = f
-            f.rect = f.widget?.bounds ?? f.rect.applying(back)
+            f.rect = input.widgets.first { $0.annotation === f.widget }?.bounds ?? f.rect.applying(back)
             f.textSize = heights.isEmpty ? 0 : body / 1.17
             return f
         }
     }
+
+    /// Marks the fields under a heading about someone else ("Angaben zum Kind", "Employer") up to the next heading.
+    /// A heading is a short run of text that labels no field. When in doubt the section goes on.
+    private static func markOtherSections(_ fields: inout [FormField], text: [OCRLine], body: CGFloat) {
+        var headings: [(y: CGFloat, other: Bool)] = []       // top to bottom
+        var size: CGFloat = 0                                // of the heading whose foreign section is open, 0: none
+        for t in text.sorted(by: { $0.rect.midY > $1.rect.midY }) {
+            let words = ContactLabel.words(t.text)
+            guard !words.isEmpty, words.count <= 6 else { continue }
+            let other = ContactLabel.namesOther(words)
+            // only a heading of the same rank that clearly starts something new closes the section
+            guard other || size > 0 && t.rect.height >= size * 0.85 && (t.rect.height > body * 1.15 || ContactLabel.opensSection(words)) else { continue }
+            let label = clean(t.text)
+            if fields.contains(where: { $0.rect.insetBy(dx: -4, dy: -3).intersects(t.rect) || $0.label == label && abs($0.rect.midY - t.rect.midY) < 45 }) { continue }
+            headings.append((t.rect.minY, other))
+            size = other ? t.rect.height : 0
+        }
+        for i in fields.indices { fields[i].otherPerson = headings.last { $0.y >= fields[i].rect.midY }?.other == true }
+    }
+
+    private static func clean(_ label: String) -> String { label.trimmingCharacters(in: CharacterSet(charactersIn: " :*_.\t")) }
 
     private static func kind(_ kind: FieldKind, _ detail: ContactKey?, _ label: String) -> FieldKind {
         guard kind == .text else { return kind }
@@ -323,10 +352,10 @@ enum FormDetector {
     }
 
     private static func field(_ rect: CGRect, _ base: FieldKind, _ label: String, _ source: FieldSource) -> FormField {
-        let clean = label.trimmingCharacters(in: CharacterSet(charactersIn: " :*_.\t"))
-        let detail = base == .checkbox || base == .signature ? nil : ContactLabel.match(clean)
-        let k = kind(base, detail, clean)
-        return FormField(rect: rect, kind: k, label: clean, detail: k == .signature ? nil : detail, source: source)
+        let label = clean(label)
+        let detail = base == .checkbox || base == .signature ? nil : ContactLabel.match(label)
+        let k = kind(base, detail, label)
+        return FormField(rect: rect, kind: k, label: label, detail: k == .signature ? nil : detail, source: source)
     }
 
     /// Words joined into runs of text; a wide space or a vertical stroke ends a run.
