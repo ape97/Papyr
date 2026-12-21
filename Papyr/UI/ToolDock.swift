@@ -308,11 +308,21 @@ struct ContextBar: View {
                         .contextMenu { Button("Remove", role: .destructive) { SignatureStore.shared.remove(item); if ws.selectedSignature == item { ws.selectedSignature = nil } } }
                 }
             }
+            if let once = ws.oneTimeSignature {
+                Image(decorative: once, scale: 3)
+                    .resizable().scaledToFit().frame(height: 28).frame(maxWidth: 110)
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(.white))   // paper: the ink stays visible in dark mode
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: 2))
+                    .accessibilityLabel("One-time signature")
+                Button("Discard", systemImage: "xmark.circle.fill") { ws.oneTimeSignature = nil }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Discard the one-time signature")
+            }
             Button("Add Signature…", systemImage: "plus") { ws.showSignatureSheet = true }
             Button("Date", systemImage: "calendar") { ws.placingDate = true }
                 .help("Place today's date with the next click")
             if ws.placingDate { Text("Click the page to place the date.").font(.callout).foregroundStyle(.secondary) }
-            else if ws.selectedSignature != nil { Text("Click the page to place it.").font(.callout).foregroundStyle(.secondary) }
+            else if ws.selectedSignature != nil || ws.oneTimeSignature != nil { Text("Click the page to place it.").font(.callout).foregroundStyle(.secondary) }
         }
     }
 }

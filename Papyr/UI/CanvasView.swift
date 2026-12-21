@@ -215,7 +215,8 @@ final class CanvasView: PDFView {
             drag = .rect(start: p, current: p)
         case .sign:
             if ws.placingDate { placeDate(at: p, on: page); return }
-            if let item = ws.selectedSignature, let image = SignatureStore.shared.image(for: item) {
+            if let image = ws.oneTimeSignature ?? ws.selectedSignature.flatMap(SignatureStore.shared.image(for:)) {
+                ws.oneTimeSignature = nil
                 place(Annotate.imageStamp(image, center: p, width: 170, on: page), on: page, name: String(localized: "Sign"))
             } else { ws.showSignatureSheet = true }
         case .image:

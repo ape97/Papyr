@@ -93,6 +93,10 @@ Reorder by drag, rotate, delete, duplicate, insert pages from other files, and d
 
 Draw, type or import a signature once; place it with a click. The Date button writes today's date in the page's font.
 
+**Sign on an iPhone, no app needed:** pick "iPhone" in the signature sheet, scan the QR code with the camera and sign with a finger; the signature appears on the Mac. **Use Once** places it with the next click without ever writing it to disk (for someone else's signature). Both devices need the same Wi-Fi, and macOS may ask to allow incoming connections.
+
+Limit: the page reaches the iPhone over plain HTTP in your local network. The signature is sent back encrypted with a key that is only in the QR code, so listening in does not reveal it, but an active attacker in the same network could change the page. Use it only in networks you trust.
+
 ### Protect and document info
 
 <p align="center">
@@ -125,7 +129,7 @@ The library lists every PDF on the Mac from Spotlight's index. **Write** turns a
 - Move Area: drag a box around text, pictures or graphics, then drag it where it belongs; resize by the corner, Option-drag to copy, arrow keys to nudge, Undo as always.
 - Markup: highlight, underline, strikethrough, freehand, shapes and arrows (filled or outlined), notes, pictures.
 - Forms: fill text fields, checkboxes, radio buttons and pop-ups with any tool.
-- Signatures: draw, type or import once, place with a click; the Date button writes today's date in the page's font.
+- Signatures: draw, type or import once, or sign with a finger on an iPhone; save it or use it once; place with a click. The Date button writes today's date in the page's font.
 - Pages: reorder by drag, rotate, delete, duplicate, insert blank pages or pages from other files, extract, crop.
 - Tools: normalise page sizes (everything A4), page numbers, watermark, pages per sheet, booklet, halve, remove blank pages, split, extract images.
 - Drag out: drag selected pages from the sidebar's "Drag pages out" pill, a library or recent file, or the title-bar icon into Finder, Mail or any app; no menu, no save dialog. Pages arrive as a new PDF (marks burned in, metadata scrubbed), files as untouched copies.
@@ -303,7 +307,7 @@ testing against real PDFs are described in [docs/DEVELOPMENT.md](docs/DEVELOPMEN
 - **Spotlight**: the PDF Library asks Spotlight's index for PDFs; nothing is indexed by Papyr itself.
 - **Screen Recording**: only the developer scripts (`scripts/media.sh`) need it, not the app.
 
-Everything stays on your Mac. The app makes no network requests and sends no telemetry; imported HTML is made self-contained first, so its remote images, stylesheets and frames are never fetched.
+Everything stays on your Mac. The app makes no network requests and sends no telemetry. The one exception to staying off the network is a short-lived local server for signing on an iPhone: it runs only while the iPhone panel is open (at most five minutes, one signature). Imported HTML is made self-contained first, so its remote images, stylesheets and frames are never fetched.
 The only stored data are your settings (user defaults) and the saved signatures, the library's list and the draft of a document you are writing in `~/Library/Application Support/Papyr`.
 
 ## AI-assisted development
