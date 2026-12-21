@@ -524,7 +524,7 @@ enum DemoScenes {
         ws.canvas?.go(to: PDFDestination(page: ws.file.pdf.page(at: 0)!, at: CGPoint(x: 0, y: 690)))
         ws.tool = .redact
         await drag(ws, nil, page: 0, from: CGPoint(x: 455, y: 414), to: CGPoint(x: 533, y: 394))
-        await drag(ws, nil, page: 0, from: CGPoint(x: 160, y: 523), to: CGPoint(x: 300, y: 505))
+        await drag(ws, nil, page: 0, from: CGPoint(x: 60, y: 523), to: CGPoint(x: 176, y: 505))
         await shot(w, "redact")
         SaveService.remembered = .copyNext
         ws.requestSave()
