@@ -31,6 +31,7 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
     private let host = WriteHost()
     private weak var file: PDFFile?
     private(set) weak var canvas: CanvasView?
+    private var workspace: Workspace? { canvas?.workspace }
     private(set) var paper: PageTools.Paper
     private(set) var writing = false
     /// The first `count` sheets are pages of the document; the rest is kept for text to grow into (and for undo).
@@ -40,17 +41,13 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
     private let draft: ComposerDraft?
     private var draftTask: Task<Void, Never>?
     private var quitting: NSObjectProtocol?
-    var onEdit: () -> Void = {}
-    var onSelect: () -> Void = {}
-    var onEscape: () -> Void = {}
 
     /// A new document in write mode, with the text of a draft that was never saved.
-    static func newDocument(in folder: URL = ComposerDraft.standard) -> PDFFile {
+    static func start(in file: PDFFile, folder: URL = ComposerDraft.standard) {
+        file.isNew = false
         let draft = ComposerDraft.claim(in: folder)
-        let file = PDFFile()
         let body = TextBody(file, paper: WriteStyle.paper, draft: draft)
         if let text = draft.load() { body.restore(text, objects: draft.loadObjects()) }
-        return file
     }
 
     init(_ file: PDFFile, paper: PageTools.Paper, draft: ComposerDraft? = nil) {
@@ -151,8 +148,11 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
     }
 
     func focus() {
-        guard writing, let window = canvas?.window else { return }
-        window.makeFirstResponder(active.view)
+        guard writing, let canvas, let window = canvas.window else { return }
+        let now = active
+        if canvas.displayMode == .singlePage || canvas.displayMode == .twoUp, !canvas.visiblePages.contains(now.page) { canvas.go(to: now.page) }
+        if now.view.superview == nil { place() }
+        window.makeFirstResponder(now.view)
     }
 
     /// The sheet with the insertion point.
@@ -173,7 +173,10 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
         let shown = all ? [] : canvas.visiblePages
         for (i, s) in sheets.enumerated() {
             guard i < count, pdf.index(for: s.page) != NSNotFound, all || shown.contains(s.page) else {
-                if s.view.superview != nil { s.view.removeFromSuperview() }
+                if s.view.superview != nil {
+                    if canvas.window?.firstResponder === s.view { canvas.window?.makeFirstResponder(canvas) }
+                    s.view.removeFromSuperview()
+                }
                 continue
             }
             // a point, not the rectangle: PDFKit rounds rectangles to whole pixels
@@ -274,6 +277,7 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
             guard let self, self.queued else { return }
             self.queued = false
             if self.isLaidOut { self.show(self.needed) } else if self.overflow { self.settle() }
+            if self.writing { self.followCaret() }
         }
     }
 
@@ -364,22 +368,31 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
         file?.textEdited()
         if writing { queue() } else { finish() }
         if storage.length < 40 { view.needsDisplay = true }          // placeholder
-        onEdit()
+        workspace?.textEdited()
         scheduleDraft()
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
         guard writing else { return }
-        onSelect()
-        if let canvas, canvas.displayMode == .singlePage || canvas.displayMode == .twoUp, isLaidOut {
-            let page = active.page
-            if !canvas.visiblePages.contains(page), file?.pdf.index(for: page) != NSNotFound { canvas.go(to: page); place(); focus() }
-        }
+        styleChanged()
+        followCaret()
     }
+
+    /// The page being written on is shown and has the keyboard, also when it has just been added.
+    private func followCaret() {
+        guard isLaidOut, let typing = canvas?.window?.firstResponder as? WriteTextView, typing.layoutManager === layout,
+              view.selectedRange().length == 0 else { return }
+        let now = active
+        guard typing !== now.view, let pdf = file?.pdf, pdf.index(for: now.page) != NSNotFound else { return }
+        focus()
+        now.view.scrollRangeToVisible(view.selectedRange())
+    }
+
+    func styleChanged() { workspace?.refreshWriteStyle() }
 
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
-        onEscape()
+        workspace?.tool = .browse
         return true
     }
 
@@ -494,7 +507,7 @@ final class WriteTextView: NSTextView {
 
     /// The line being typed stays clear of the tool palette.
     override func scrollToVisible(_ rect: NSRect) -> Bool {
-        super.scrollToVisible(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 120 / max(body?.canvas?.scaleFactor ?? 1, 0.1)))
+        super.scrollToVisible(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 150 / max(body?.canvas?.scaleFactor ?? 1, 0.1)))
     }
 
     // Pictures are placed on the page like everywhere else in the app; text keeps its formatting.

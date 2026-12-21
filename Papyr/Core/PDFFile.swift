@@ -62,7 +62,11 @@ final class PDFFile: ReferenceFileDocument {
     /// Permissions of the protected source as it was unlocked, before lifting; re-used when re-encrypting.
     private(set) var originalPermissions: PDFEncryptor.Permissions?
 
-    init() { pdf = Importer.blankDocument(); undoManager = history }
+    /// A new document whose window is yet to give it a text body. SwiftUI also makes one, off the main thread, before
+    /// it reads a file, so nothing else may happen here.
+    var isNew = false
+
+    init() { pdf = Importer.blankDocument(); undoManager = history; isNew = true }
 
     required init(configuration: ReadConfiguration) throws {
         pdf = try Importer.document(from: configuration.file, type: configuration.contentType)

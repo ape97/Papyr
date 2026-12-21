@@ -9,7 +9,7 @@ struct PapyrApp: App {
     var body: some Scene {
         Window("Welcome", id: "welcome") { WelcomeView() }
             .windowResizability(.contentSize)
-        DocumentGroup(newDocument: { MainActor.assumeIsolated { TextBody.newDocument() } }) { config in
+        DocumentGroup(newDocument: { PDFFile() }) { config in
             ContentView(file: config.document, url: config.fileURL).id(ObjectIdentifier(config.document))
         }
         .defaultSize(width: 1120, height: 800)

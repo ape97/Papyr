@@ -14,6 +14,7 @@ struct ContentView: View {
     init(file: PDFFile, url: URL?) {
         self.file = file
         file.sourceURL = url
+        if file.isNew { TextBody.start(in: file) }
         _ws = State(initialValue: Workspace(file: file))
     }
 

@@ -1,6 +1,10 @@
 import AppKit
 import PDFKit
 
+@objc private protocol DocumentMaker {
+    @objc(makeDocumentWithContentsOfURL:ofType:error:) func make(_ url: URL, ofType: String) throws -> NSDocument
+}
+
 /// Writing in a new document: pagination, draft, and the Write tool on a real canvas (offscreen window).
 @MainActor
 enum SelfTestComposer {
@@ -44,6 +48,7 @@ enum SelfTestComposer {
         await pictures(check)
         await undoAcrossPages(check)
         await fixing(check)
+        await opening(check)
         await drafts(check)
         await speed(check)
     }
@@ -110,6 +115,35 @@ enum SelfTestComposer {
         r.gesture { type("The end.", r, body) }
         r.ws.tool = .browse
         check(r.file.pdf.page(at: 1) === kept && count("The end.", in: r.file.pdf) == 1, "write: only the changed page is drawn again")
+
+        // one page at a time: the shown page follows the insertion point
+        r.ws.tool = .write
+        r.canvas.displayMode = .singlePage
+        body.view.setSelectedRange(NSRange(location: 0, length: 0)); body.focus()
+        await rest()
+        r.gesture { body.view.setSelectedRange(NSRange(location: body.storage.length, length: 0)); type(String(repeating: sentence, count: 90), r, body) }
+        await rest()
+        let last = body.pages.last
+        check(r.canvas.currentPage === last && r.window.firstResponder === last.flatMap { body.view(for: $0) }, "write: single page view follows the text to another page (\(body.pages.count) pages, on \(r.canvas.currentPage.map { r.file.pdf.index(for: $0) } ?? -1), \(r.window.firstResponder.map { String(describing: Swift.type(of: $0)) } ?? "-") \(body.pages.firstIndex { body.view(for: $0) === r.window.firstResponder } ?? -1))")
+        r.canvas.displayMode = .singlePageContinuous
+        r.undo()
+
+        // the workspace follows, and the line being written stays above the palette
+        r.ws.tool = .write
+        body.view.setSelectedRange(NSRange(location: body.storage.length, length: 0))
+        body.toggle(.bold, on: true)
+        check(r.ws.dirty && r.ws.canUndo && r.ws.writeStyle.has(.bold), "write: bar, undo and Save follow the text")
+        r.window.setContentSize(NSSize(width: 720, height: 500))
+        r.canvas.layoutSubtreeIfNeeded()
+        for at in [body.storage.length, 0, body.storage.length / 2] {
+            body.view.setSelectedRange(NSRange(location: at, length: 0))
+            body.focus()
+            (r.window.firstResponder as? NSTextView)?.scrollRangeToVisible(NSRange(location: at, length: 0))
+            let c = body.caretPoint, y = r.canvas.convert(c.point, from: c.page).y
+            check(y > 100 && y < 500, "write: line at \(at) is in view and above the palette (\(Int(y)) pt from below)")
+        }
+        r.window.setContentSize(NSSize(width: 720, height: 920))
+        r.ws.tool = .browse
 
         // search and highlight on written text
         r.ws.searchText = "Paragraph 7."
@@ -280,6 +314,17 @@ enum SelfTestComposer {
         r.window.close()
     }
 
+    /// AppKit opens files on its own queue, and SwiftUI asks for an empty document there first.
+    private static func opening(_ check: (Bool, String) -> Void) async {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-open-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        SelfTest.makeSamplePDF().write(to: url)
+        nonisolated(unsafe) let maker = unsafeBitCast(NSDocumentController.shared, to: DocumentMaker.self)
+        let made = await Task.detached { (try? maker.make(url, ofType: "com.adobe.pdf")) != nil }.value
+        check(made, "open: a file opens in the background")
+        check(PDFFile().body == nil, "open: and claims no draft")
+    }
+
     private static func drafts(_ check: (Bool, String) -> Void) async {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-drafts-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -293,7 +338,8 @@ enum SelfTestComposer {
         let back = one.loadObjects()?.page(at: 0)?.annotations.first
         check(one.load()?.string == "Draft of a letter" && back?.wrapsText == true, "draft: text and picture round trip")
         one.release(); two.release()
-        let again = TextBody.newDocument(in: folder)
+        let again = PDFFile()
+        TextBody.start(in: again, folder: folder)
         let text = again.body as? TextBody
         check(text?.storage.string == "Draft of a letter" && again.pdf.page(at: 0)?.annotations.count == 1 && again.isDirty, "draft: the next new document continues it")
         check(again.pdf.page(at: 0).map(teal) ?? 0 > 2000, "draft: with the picture")
