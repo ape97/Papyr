@@ -68,11 +68,13 @@ private struct PageRow: View {
     let ws: Workspace
     let page: PDFPage
     let index: Int
+    @State private var redrawn = 0
 
     var body: some View {
-        let _ = ws.contentRevision
+        let _ = (ws.contentRevision, redrawn)
+        let look = ThumbnailCache.look(of: page)
         VStack(spacing: 4) {
-            Image(nsImage: ThumbnailCache.image(for: page, revision: ws.contentRevision))
+            Image(nsImage: ThumbnailCache.image(for: page))
                 .resizable().scaledToFit()
                 .frame(maxWidth: 130, maxHeight: 170)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -82,19 +84,53 @@ private struct PageRow: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
+        .task(id: look) {
+            guard !ThumbnailCache.isCurrent(page) else { return }
+            try? await Task.sleep(for: .milliseconds(250))      // a picture of a scan is slow: not while things still change
+            guard !Task.isCancelled else { return }
+            ThumbnailCache.redraw(page)
+            redrawn += 1
+        }
     }
 }
 
+/// Small page pictures. A changed page keeps its old picture until `redraw`, all others are left alone.
+@MainActor
 enum ThumbnailCache {
-    private static let cache = NSCache<NSString, NSImage>()
-    static func image(for page: PDFPage, revision: Int) -> NSImage {
+    private final class Entry { let look: Int, image: NSImage; init(_ l: Int, _ i: NSImage) { look = l; image = i } }
+    /// One key object per page: gone with the page, so a new page never inherits an old picture.
+    private static let keys = NSMapTable<PDFPage, NSObject>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+    private static let cache = NSCache<NSObject, Entry>()
+
+    /// Changes whenever something visible on the page does.
+    static func look(of page: PDFPage) -> Int {
+        var h = Hasher()
         let b = page.bounds(for: .cropBox)
-        let key = "\(ObjectIdentifier(page).hashValue)-\(revision)-\(page.rotation)-\(Int(b.width))x\(Int(b.height))" as NSString
-        if let hit = cache.object(forKey: key) { return hit }
+        for v in [b.minX, b.minY, b.width, b.height] { h.combine(v) }
+        h.combine(page.rotation)
+        for a in page.annotations {
+            h.combine(ObjectIdentifier(a)); h.combine(a.shouldDisplay); h.combine(a.contents); h.combine(a.color); h.combine(a.interiorColor)
+            h.combine(a.font); h.combine(a.fontColor); h.combine(a.border?.lineWidth); h.combine(a.widgetStringValue); h.combine(a.buttonWidgetState.rawValue)
+            for v in [a.bounds.minX, a.bounds.minY, a.bounds.width, a.bounds.height] { h.combine(v) }
+        }
+        return h.finalize()
+    }
+
+    private static func key(_ page: PDFPage) -> NSObject {
+        if let k = keys.object(forKey: page) { return k }
+        let k = NSObject(); keys.setObject(k, forKey: page); return k
+    }
+
+    static func isCurrent(_ page: PDFPage) -> Bool { cache.object(forKey: key(page))?.look == look(of: page) }
+
+    static func image(for page: PDFPage) -> NSImage { cache.object(forKey: key(page))?.image ?? redraw(page) }
+
+    @discardableResult
+    static func redraw(_ page: PDFPage) -> NSImage {
         let size = PageGeometry.displaySize(page)
         let k = 170 / max(size.height, 1)
         let img = page.thumbnail(of: CGSize(width: max(size.width * k, 20) * 2, height: 340), for: .cropBox)
-        cache.setObject(img, forKey: key)
+        cache.setObject(Entry(look(of: page), img), forKey: key(page))
         return img
     }
 }
