@@ -192,6 +192,7 @@ final class Workspace {
             auto.onProgress = { [weak self] p in
                 withAnimation(.easeInOut(duration: 0.3)) { self?.ocrProgress = p.map { (done: $0.0, total: $0.1) } }
             }
+            auto.isEditing = { [weak self] page in self?.canvas?.editorPage === page }
             auto.swap = { [weak self] old, new in self?.swapPageKeepingView(old, new) ?? false }
             autoOCR = auto
         }
@@ -214,6 +215,7 @@ final class Workspace {
             else { canvas?.go(to: target) }
         }
         canvas?.refresh()
+        if tool == .fill { forms.analyze() }   // the fields belonged to the old page object
         return true
     }
 

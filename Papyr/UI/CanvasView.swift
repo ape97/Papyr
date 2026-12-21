@@ -18,6 +18,8 @@ final class CanvasView: PDFView {
     private var dragCancelled = false
     private(set) var selected: (annotation: PDFAnnotation, page: PDFPage)?
     private var editor: InlineEditor?
+    /// The page the open editor writes to.
+    private(set) weak var editorPage: PDFPage?
     /// A line of page text picked with the Text tool (not yet an annotation): drag moves it, Return edits, Delete hides.
     private var lineSelection: (fit: LineFit, page: PDFPage)?
     private var dragCopies = false
@@ -714,12 +716,14 @@ final class CanvasView: PDFView {
         let viewRect = convert(pageRect, from: page)
         ed.configure(frame: viewRect, scale: scaleFactor)
         ed.onFinish = { [weak self] text, apply in
-            self?.editor?.removeFromSuperview(); self?.editor = nil
+            self?.editor?.removeFromSuperview(); self?.editor = nil; self?.editorPage = nil
             commit(apply ? text : nil)
+            self?.workspace?.autoOCR?.kick()
             self?.window?.makeFirstResponder(self)
         }
         addSubview(ed)
         editor = ed
+        editorPage = page
         window?.makeFirstResponder(ed)
     }
 

@@ -7,8 +7,9 @@ import Contacts
 final class FormFill: NSObject, NSTextViewDelegate {
     private static let contactsKey = "formsUseContactCard"
     private static let textFont = "Helvetica"
+    private static let fillAllPages = 30
 
-    @ObservationIgnored private unowned let ws: Workspace
+    @ObservationIgnored private weak var ws: Workspace?
     /// Bumped when an analysis finishes, so the bar counts again.
     private(set) var revision = 0
     private(set) var searching = false
@@ -22,7 +23,7 @@ final class FormFill: NSObject, NSTextViewDelegate {
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var editing: (page: PDFPage, index: Int)?
     @ObservationIgnored private weak var editor: InlineEditor?
-    @ObservationIgnored private var popover: NSView?
+    @ObservationIgnored private(set) var popover: NSView?
 
     init(_ ws: Workspace) { self.ws = ws }
 
@@ -36,27 +37,29 @@ final class FormFill: NSObject, NSTextViewDelegate {
         return e.fields
     }
 
-    /// The visible page first, then its neighbours, in the background.
+    /// The visible page first, then its neighbours, in the background; a newer call drops what an older one still had queued.
     func analyze() {
+        guard let ws else { return }
         readCard()
         let i = ws.currentPage
         let pages = [i, i + 1, i - 1].compactMap { $0 >= 0 && $0 < ws.file.pdf.pageCount ? ws.file.pdf.page(at: $0) : nil }
         let previous = queue
+        previous?.cancel()
         queue = Task {
             await previous?.value
-            for page in pages { await analyze(page) }
+            for page in pages where !Task.isCancelled { await analyze(page) }
         }
     }
 
     func analyze(_ page: PDFPage) async {
-        guard fields(on: page) == nil, !ws.file.pdf.isLocked, let input = FormDetector.input(page) else { return }
+        guard fields(on: page) == nil, ws?.file.pdf.isLocked == false, let input = FormDetector.input(page) else { return }
         let rotation = page.rotation, box = page.bounds(for: .cropBox)
         searching = true
         let found = await Task.detached(priority: .userInitiated) { Found(fields: FormDetector.analyze(input)) }.value.fields
         searching = false
         cache[ObjectIdentifier(page)] = Entry(page: page, rotation: rotation, box: box, fields: found)
         revision += 1
-        ws.canvas?.refresh()
+        ws?.canvas?.refresh()
     }
 
     private struct Found: @unchecked Sendable { let fields: [FormField] }
@@ -71,7 +74,7 @@ final class FormFill: NSObject, NSTextViewDelegate {
 
     var fieldCount: Int? {
         _ = revision
-        return ws.file.pdf.page(at: ws.currentPage).flatMap { fields(on: $0) }?.count
+        return ws.flatMap { $0.file.pdf.page(at: $0.currentPage) }.flatMap { fields(on: $0) }?.count
     }
 
     // MARK: State of a field
@@ -104,15 +107,30 @@ final class FormFill: NSObject, NSTextViewDelegate {
 
     private struct Change { let redo: () -> Void; let undo: () -> Void }
 
+    /// `text` as it goes into a field with a fixed number of characters (comb boxes, maxLength): a dotted date may
+    /// drop its dots (ddMMyyyy). Nil when it still does not fit: better empty than cut off.
+    private static func fitted(_ text: String, into f: FormField) -> String? {
+        guard f.kind != .checkbox else { return text }
+        let limit = f.widget?.maximumLength ?? f.cells
+        var out = f.widget == nil && f.kind == .comb ? text.filter { !$0.isWhitespace } : text
+        // under ten characters dd.MM.yyyy cannot stand in full
+        if limit > 0, limit < 10, let m = out.wholeMatch(of: /(\d{1,2})\.(\d{1,2})\.(\d{4})/) {
+            out = [m.1, m.2].map { $0.count < 2 ? "0" + $0 : String($0) }.joined() + m.3
+        }
+        return limit > 0 && out.count > limit ? nil : out
+    }
+
     /// Puts `text` (checkbox: any non-empty text ticks it) into a field; nil when nothing would change.
     private func change(_ f: FormField, on page: PDFPage, to text: String) -> Change? {
+        // a drop-down list takes its own options only, picked in PDFKit's menu
+        guard f.widget?.widgetFieldType != .choice, let text = Self.fitted(text, into: f) else { return nil }
         if let w = f.widget {
             if f.kind == .checkbox {
                 let old = w.buttonWidgetState, new: PDFWidgetCellState = text.isEmpty ? .offState : .onState
                 return old == new ? nil : Change(redo: { w.buttonWidgetState = new }, undo: { w.buttonWidgetState = old })
             }
-            let old = w.widgetStringValue ?? "", new = w.maximumLength > 0 ? String(text.prefix(w.maximumLength)) : text
-            return old == new ? nil : Change(redo: { w.widgetStringValue = new }, undo: { w.widgetStringValue = old })
+            let old = w.widgetStringValue ?? ""
+            return old == text ? nil : Change(redo: { w.widgetStringValue = text }, undo: { w.widgetStringValue = old })
         }
         let old = replaced(by: f, on: page)
         if old.count == 1, f.kind != .checkbox, old[0].contents == text { return nil }
@@ -124,12 +142,14 @@ final class FormFill: NSObject, NSTextViewDelegate {
 
     private func perform(_ changes: [(PDFPage, Change)], name: String) {
         guard !changes.isEmpty else { return }
-        ws.file.touch(changes.map(\.0))
-        ws.file.perform(name, redo: { changes.forEach { $0.1.redo() } }, undo: { changes.reversed().forEach { $0.1.undo() } })
+        ws?.file.touch(changes.map(\.0))
+        ws?.file.perform(name, redo: { changes.forEach { $0.1.redo() } }, undo: { changes.reversed().forEach { $0.1.undo() } })
     }
 
     func set(_ text: String, in f: FormField, on page: PDFPage) {
-        if let c = change(f, on: page, to: text) { perform([(page, c)], name: String(localized: "Fill Field")) }
+        if let c = change(f, on: page, to: text) { return perform([(page, c)], name: String(localized: "Fill Field")) }
+        if Self.fitted(text, into: f) == nil { ws?.show(String(localized: "Too long for this field.")) }
+        ws?.canvas?.refresh()
     }
 
     private func textSize(_ f: FormField, _ d: CGRect) -> CGFloat {
@@ -152,7 +172,6 @@ final class FormFill: NSObject, NSTextViewDelegate {
             let pitch = d.width / CGFloat(f.cells)
             size = min(size + 1, pitch * 1.4)
             font = NSFont(name: "Menlo", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
-            string = String(text.filter { !$0.isWhitespace }.prefix(f.cells))
             kern = pitch - width("0", font)
             x = d.minX + kern / 2
             y = d.minY + max(2.8, (d.height - size * 0.72) / 2)
@@ -185,18 +204,27 @@ final class FormFill: NSObject, NSTextViewDelegate {
     /// Fills every empty field whose label clearly asks for a known detail, as one undo step. Returns the count.
     @discardableResult
     func fillAll() async -> Int {
+        guard let ws else { return 0 }
         ws.canvas?.commitEditor()
         readCard()
-        let pages = (0..<min(ws.file.pdf.pageCount, 30)).compactMap { ws.file.pdf.page(at: $0) }
-        for page in pages { await analyze(page) }
+        func inRange() -> [PDFPage] { (0..<min(ws.file.pdf.pageCount, Self.fillAllPages)).compactMap { ws.file.pdf.page(at: $0) } }
+        // auto OCR may swap pages while the analysis runs: look again until the pages now in the document were all seen
+        var seen = Set<ObjectIdentifier>()
+        while let page = inRange().first(where: { !seen.contains(ObjectIdentifier($0)) }) {
+            seen.insert(ObjectIdentifier(page))
+            await analyze(page)
+        }
+        // no await from here on, so these pages stay the ones in the document
         var changes: [(PDFPage, Change)] = []
-        for page in pages {
-            for f in fields(on: page) ?? [] where f.kind != .checkbox && f.kind != .signature && !isFilled(f, on: page) {
+        for page in inRange() {
+            for f in fields(on: page) ?? [] where f.kind != .checkbox && f.kind != .signature && !f.otherPerson && !isFilled(f, on: page) {
                 if let v = value(for: f, on: page), let c = change(f, on: page, to: v) { changes.append((page, c)) }
             }
         }
         perform(changes, name: String(localized: "Fill Form"))
-        ws.show(changes.isEmpty ? String(localized: "No empty field matches your details.") : String(localized: "Filled \(plural(changes.count, "field"))."))
+        var message = changes.isEmpty ? String(localized: "No empty field matches your details.") : String(localized: "Filled \(plural(changes.count, "field")).")
+        if ws.file.pdf.pageCount > Self.fillAllPages { message += " " + String(localized: "Only the first \(Self.fillAllPages) pages were checked.") }
+        ws.show(message)
         return changes.count
     }
 
@@ -215,14 +243,14 @@ final class FormFill: NSObject, NSTextViewDelegate {
     }
 
     func click(_ p: CGPoint, on page: PDFPage) -> Bool {
-        ws.canvas?.commitEditor()
+        ws?.canvas?.commitEditor()
         guard let i = fields(on: page)?.firstIndex(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(p) }) else { return false }
         return open(i, on: page)
     }
 
     @discardableResult
     private func open(_ index: Int, on page: PDFPage) -> Bool {
-        guard let canvas = ws.canvas, let f = fields(on: page)?[index] else { return false }
+        guard let ws, let canvas = ws.canvas, let f = fields(on: page)?[index] else { return false }
         // drop-down lists, radio buttons and signature widgets stay PDFKit's
         if let w = f.widget, w.widgetFieldType == .choice || w.widgetFieldType == .signature || w.widgetControlType == .radioButtonControl { return false }
         canvas.window?.makeFirstResponder(canvas)
@@ -253,7 +281,7 @@ final class FormFill: NSObject, NSTextViewDelegate {
             guard let self else { return }
             popover?.removeFromSuperview(); popover = nil
             editing = nil
-            if let text, text != old { set(text, in: f, on: page) } else { self.ws.canvas?.refresh() }
+            if let text, text != old { set(text, in: f, on: page) } else { self.ws?.canvas?.refresh() }
         }
         editor = ed
         editing = (page, index)
@@ -269,10 +297,10 @@ final class FormFill: NSObject, NSTextViewDelegate {
 
     func step(_ delta: Int) {
         guard let (page, index) = editing, let fields = fields(on: page) else { return }
-        ws.canvas?.commitEditor()
+        ws?.canvas?.commitEditor()
         var i = index + delta
         while fields.indices.contains(i), [.checkbox, .signature].contains(fields[i].kind) { i += delta }
-        guard fields.indices.contains(i), let canvas = ws.canvas else { return }
+        guard fields.indices.contains(i), let canvas = ws?.canvas else { return }
         if !canvas.bounds.contains(canvas.convert(fields[i].rect, from: page)) { canvas.go(to: fields[i].rect.insetBy(dx: -20, dy: -80), on: page) }
         open(i, on: page)
     }
@@ -294,14 +322,19 @@ final class FormFill: NSObject, NSTextViewDelegate {
 
     private func showSuggestions(for f: FormField, on page: PDFPage) {
         popover?.removeFromSuperview(); popover = nil
-        guard let canvas = ws.canvas, f.detail != nil else { return }
+        guard let canvas = ws?.canvas, f.detail != nil else { return }
         let list = suggestions(for: f, on: page)
         guard !list.isEmpty || profile.isEmpty else { return }
         let view = PassiveHost(rootView: SuggestionList(items: list, notice: notice, pick: { [weak self] value in
             guard let self else { return }
             if let ed = editor { ed.string = value; ed.finish(apply: true) } else { set(value, in: f, on: page) }
         }, useCard: { [weak self] in
-            Task { await self?.useContactCard(); self?.showSuggestions(for: f, on: page) }
+            Task { [weak self, weak opened = self?.editor] in
+                await self?.useContactCard()
+                // the answer may come late: only while the same field is still open
+                guard let self, let opened, editor === opened, editing != nil else { return }
+                showSuggestions(for: f, on: page)
+            }
         }))
         let s = view.fittingSize
         let r = canvas.convert(f.rect, from: page)

@@ -137,7 +137,7 @@ enum ContactLabel {
         (.email, "e mail, email, mail, e mail adresse, e mail anschrift, email adresse, email address, e mail address, courriel, correo electronico, posta elettronica"),
         (.phone, "telefon, telefonnummer, tel, tel nr, phone, phone number, telephone, telephone number, rufnummer, telefono, festnetz"),
         (.mobile, "mobil, mobilnummer, mobil nr, handy, handynummer, mobile, mobile number, mobile phone, cell phone, mobiltelefon, portable, movil, cellulare"),
-        (.birthday, "geburtsdatum, geb am, geburtstag, geboren am, date of birth, birth date, birthday, dob, date de naissance, fecha de nacimiento, data di nascita"),
+        (.birthday, "geburtsdatum, datum der geburt, geb am, geburtstag, geboren am, date of birth, birth date, birthday, dob, date de naissance, fecha de nacimiento, data di nascita"),
         (.company, "firma, unternehmen, company, company name, firmenname, name der firma, organisation, organization, societe, empresa, azienda"),
         (.jobTitle, "beruf, berufsbezeichnung, position, job title, occupation, profession, profesion, professione"),
         (.today, "datum, date, fecha, heutiges datum, today s date"),
@@ -155,19 +155,33 @@ enum ContactLabel {
         vormund notfall notfallkontakt emergency kontaktperson bank bankname kreditinstitut institut schule school arzt arztes doctor \
         versicherung insurer insurance vermieter landlord vertreter bevollmachtigte bevollmachtigten representative witness zeuge \
         tier tieres pet empfanger recipient beneficiary enfant conjoint pere mere employeur hijo hija madre padre conyuge figlio \
-        coniuge datore verein vereins
+        coniuge datore verein vereins ehemann ehemanns ehemannes ehefrau gatte gattin sohn sohnes sohne tochter \
+        lebenspartner lebenspartners lebenspartnerin lebensgefahrte lebensgefahrtin geschwister bruder schwester \
+        wife husband son sons daughter daughters brother sister sibling
         """.split(separator: " ").map(String.init))
 
-    /// Who may follow "name of …" and still mean the user.
-    private static let own: Set<String> = Set("""
+    /// Words that may stand around "name" or "date" without changing what is asked, who the user is in a form included.
+    private static let filler: Set<String> = Set("""
         the applicant insured patient student tenant participant member holder owner account antragsteller antragstellers \
         antragstellerin versicherten versicherte teilnehmers teilnehmerin mitglieds mieters mieterin patienten patientin \
-        kontoinhabers kontoinhaberin demandeur solicitante richiedente
+        kontoinhabers kontoinhaberin demandeur solicitante richiedente \
+        of der die das des den dem de du del di ihr ihre your my complete vollstandiger vollstandige bitte please in \
+        block capitals letters print printed druckbuchstaben druckschrift blockschrift heute heutiges current \
+        tt mm jj jjjj dd yy yyyy unterschrift signature signing
         """.split(separator: " ").map(String.init))
+
+    /// Words in a heading that lead back to the user's own part of a form.
+    private static let section: Set<String> = Set("""
+        angaben daten person personliche personlichen antragsteller antragstellerin applicant details information \
+        personal your ihre eigene meine
+        """.split(separator: " ").map(String.init))
+
+    static func namesOther(_ words: [String]) -> Bool { words.contains(where: foreign.contains) }
+    static func opensSection(_ words: [String]) -> Bool { words.contains(where: section.contains) }
 
     static func match(_ label: String) -> ContactKey? {
         let w = words(label)
-        guard !w.isEmpty, w.count <= 9, !w.contains(where: foreign.contains) else { return nil }
+        guard !w.isEmpty, w.count <= 9, !namesOther(w) else { return nil }
         // "Place of birth", "City of birth", "Geburtsort": not where the user lives.
         if let i = w.firstIndex(of: "birth"), i >= 2, w[i - 1] == "of", ["place", "city", "town", "country"].contains(w[i - 2]) { return nil }
         var best: (weight: Int, at: Int, key: ContactKey, count: Int)?
@@ -177,9 +191,12 @@ enum ContactLabel {
             }
         }
         guard let best else { return nil }
-        // "Name of the …", "Name des …": only when it still means the user.
-        if best.key == .fullName, let i = w.firstIndex(where: { $0 == "name" || $0 == "nom" }), i + 2 < w.count,
-           ["of", "des", "der", "de", "du", "del", "di"].contains(w[i + 1]), !own.contains(w[i + 2]) { return nil }
+        // A name or today's date only when nothing else is asked: "Middle name", "Date of accident" stay empty.
+        if best.key == .fullName || best.key == .today {
+            let same = Set(keywords.filter { $0.key == best.key && $0.words.count == 1 }.flatMap(\.words))
+            let rest = w[..<best.at] + w[(best.at + best.count)...]
+            guard rest.allSatisfy({ same.contains($0) || filler.contains($0) || $0.allSatisfy(\.isNumber) }) else { return nil }
+        }
         return best.key
     }
 }
