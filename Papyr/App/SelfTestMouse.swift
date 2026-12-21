@@ -64,7 +64,7 @@ enum SelfTestMouse {
         }
 
         func press(at p: CGPoint, flags: NSEvent.ModifierFlags = []) { canvas.mouseDown(with: mouse(.leftMouseDown, p, flags, clicks: 1)) }
-        func dragTo(_ p: CGPoint) { canvas.mouseDragged(with: mouse(.leftMouseDragged, p, [], clicks: 1)) }
+        func dragTo(_ p: CGPoint, flags: NSEvent.ModifierFlags = []) { canvas.mouseDragged(with: mouse(.leftMouseDragged, p, flags, clicks: 1)) }
         func release(at p: CGPoint) { canvas.mouseUp(with: mouse(.leftMouseUp, p, [], clicks: 1)) }
 
         // Keys go straight to the view/editor: the menu and performKeyEquivalent routes are not covered here.
@@ -170,6 +170,27 @@ enum SelfTestMouse {
             stop(c)
             c.gesture { c.dragTo(CGPoint(x: mid.x + 90, y: mid.y)); c.release(at: CGPoint(x: mid.x + 90, y: mid.y)) }
             check(box.bounds == at && box.shouldDisplay && !c.canvas.isDragging, "mouse1b: \(name) in the middle of a drag puts the box back")
+        }
+        // 1f. Select: double-click on a text box opens it, a single click or a drag still picks and moves it
+        do {
+            let c = Rig(doc()); c.ws.tool = .browse
+            let box = Annotate.textBox("Free text", topLeft: CGPoint(x: 100, y: 400), on: c.page, font: NSFont(name: "Helvetica", size: 20)!, color: .black)
+            c.gesture { c.file.add(box, to: c.page, name: "Add") }
+            let at = box.bounds, mid = CGPoint(x: at.midX, y: at.midY)
+            c.gesture { c.mouse(at: mid) }
+            check(c.editor == nil && c.canvas.selected?.annotation === box && box.bounds == at, "mouse1f: a click with Select picks the box")
+            c.mouse(at: mid, clicks: 2)
+            check(c.editor?.string == "Free text" && c.ws.tool == .browse && !c.canvas.isDragging, "mouse1f: a double-click opens its editor")
+            c.gesture { c.editor?.string = "Changed"; c.canvas.commitEditor() }
+            check(box.contents == "Changed" && c.editor == nil && box.shouldDisplay, "mouse1f: and changes the text")
+            c.undo()
+            check(box.contents == "Free text" && c.annotations.count == 1, "mouse1f: undo")
+            c.gesture { c.mouse(at: mid, drag: CGVector(dx: 60, dy: 90)) }
+            check(near(box.bounds, at, dx: 60, dy: 90), "mouse1f: dragging still moves it (\(at) -> \(box.bounds))")
+            // guides work on any page
+            let x = c.page.bounds(for: .cropBox).midX, from = CGPoint(x: box.bounds.midX, y: box.bounds.midY)
+            c.gesture { c.mouse(at: from, drag: CGVector(dx: x - box.bounds.midX - 3, dy: 47)) }
+            check(abs(box.bounds.midX - x) < 0.01, "mouse1f: a box catches on the middle of the page")
         }
         // 1c. characters the font lacks still show, next to those it has
         do {

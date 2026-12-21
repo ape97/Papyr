@@ -26,6 +26,7 @@ final class CanvasView: PDFView {
     private var resizeStartSize: CGFloat = 0
     /// Where the dragged object is right now (page space). The annotation itself only changes on the drop.
     private var liveRect: CGRect?
+    private var guides = AlignmentGuides()
     /// The annotation hidden while its picture is dragged or its text is edited.
     private weak var lifted: PDFAnnotation?
     private let overlay = CanvasOverlay(frame: .zero)
@@ -141,7 +142,7 @@ final class CanvasView: PDFView {
     }
 
     /// A placed object (or a handle of the selected one) under the pointer; everything else on the page is text.
-    private func placedObject(at v: CGPoint) -> Bool {
+    func placedObject(at v: CGPoint) -> Bool {
         guard let page = page(for: v, nearest: false) else { return false }
         let p = convert(v, to: page)
         if let s = selected, s.page === page, Annotate.isResizable(s.annotation),
@@ -180,6 +181,8 @@ final class CanvasView: PDFView {
 
     /// An object is being moved, resized or drawn right now.
     var isDragging: Bool { drag != nil }
+    /// Alignment guides on screen.
+    var guidesShown: Int { overlay.guidesShown }
 
     /// Escape or another tool in the middle of a drag: everything goes back, letting go does nothing any more.
     private func cancelDrag() {
@@ -269,11 +272,13 @@ final class CanvasView: PDFView {
 
         switch ws.tool {
         case .browse:
-            if beginManipulating(at: p, on: page, onlyMarks: false) { break }
+            if editTextBox(at: p, on: page, event) || beginManipulating(at: p, on: page, onlyMarks: false) { break }
             select(nil)
             if event.clickCount == 2, ws.body?.hasText(at: p, on: page) == true { write(at: p, on: page) } else { super.mouseDown(with: event) }
         case .write:
-            if !beginManipulating(at: p, on: page, onlyMarks: false) { select(nil); super.mouseDown(with: event) }
+            if editTextBox(at: p, on: page, event) || beginManipulating(at: p, on: page, onlyMarks: false) { break }
+            select(nil)
+            super.mouseDown(with: event)
         case .fill:
             select(nil)
             super.mouseDown(with: event)
@@ -317,6 +322,14 @@ final class CanvasView: PDFView {
         }
     }
 
+    /// Double-click on a text box opens it without the Text tool.
+    private func editTextBox(at p: CGPoint, on page: PDFPage, _ event: NSEvent) -> Bool {
+        guard event.clickCount == 2, let a = hit(p, on: page), a.type == "FreeText" else { return false }
+        select(nil)
+        beginEditing(freeText: a, on: page)
+        return true
+    }
+
     /// Starts moving/resizing the selected annotation or the one under the pointer. Returns false if there is none.
     private func beginManipulating(at p: CGPoint, on page: PDFPage, onlyMarks: Bool) -> Bool {
         if let s = selected, s.page === page, Annotate.isResizable(s.annotation), !onlyMarks || Annotate.isRedactionMark(s.annotation) {
@@ -340,6 +353,8 @@ final class CanvasView: PDFView {
     private func lift(_ a: PDFAnnotation, on page: PDFPage, keepOriginal: Bool) {
         guard liveRect == nil else { return }
         settle += 1
+        let written = workspace?.body?.pages.contains { $0 === page } == true
+        guides = Annotate.isRedactionMark(a) ? AlignmentGuides() : AlignmentGuides(on: page, without: a, margin: written ? TextBody.margin : nil)
         let image = AnnotationSnapshot.image(a, on: page, scale: scaleFactor * (window?.backingScaleFactor ?? 2))
         overlay.update { overlay.setCover(nil); overlay.setPreview(viewRect(a.bounds, on: page), image: image) }
         guard !keepOriginal else { return }
@@ -351,6 +366,7 @@ final class CanvasView: PDFView {
     /// Shows the original again; the picture stays until PDFKit has drawn it at the new place.
     private func drop(on page: PDFPage) {
         liveRect = nil
+        guides = AlignmentGuides()
         let page = file?.current(page) ?? page
         if let a = lifted { a.shouldDisplay = true; lifted = nil; annotationsChanged(on: page) }
         settle += 1
@@ -369,10 +385,10 @@ final class CanvasView: PDFView {
         case .move(let a, let original, let start):
             if liveRect == nil, hypot(p.x - start.x, p.y - start.y) * scaleFactor < 1.5 { return }      // a click, not a drag
             lift(a, on: page, keepOriginal: dragCopies && copies(a))
-            liveRect = original.offsetBy(dx: p.x - start.x, dy: p.y - start.y)
+            liveRect = caught(original.offsetBy(dx: p.x - start.x, dy: p.y - start.y), event)
         case .resize(let a, let original, let anchor):
-            let new = resized(a, original: original, anchor: anchor, to: p)
             lift(a, on: page, keepOriginal: false)
+            let new = caught(resized(a, original: original, anchor: anchor, to: p), of: a, original: original, anchor: anchor, event)
             liveRect = new
             // pictures and text scale; outlines keep their line width, so they are drawn again at the new size
             if a.type != "Stamp", !(a is TextLineAnnotation), let copy = a.copy() as? PDFAnnotation {
@@ -393,6 +409,22 @@ final class CanvasView: PDFView {
             self.drag = .line(fit, start: start, current: p, copy: copy)
         }
         updateOverlay()
+    }
+
+    /// How near a guide has to be, in page points.
+    private var reach: CGFloat { 5 / max(scaleFactor, 0.1) }
+
+    /// The moved object on the guides nearby (Command: free).
+    private func caught(_ r: CGRect, _ event: NSEvent) -> CGRect {
+        if event.modifierFlags.contains(.command) { guides.free(); return r }
+        return guides.snap(r, reach: reach)
+    }
+
+    /// The same for a corner. Text boxes keep to the size of their text.
+    private func caught(_ r: CGRect, of a: PDFAnnotation, original: CGRect, anchor: CGPoint, _ event: NSEvent) -> CGRect {
+        if event.modifierFlags.contains(.command) || a is TextLineAnnotation { guides.free(); return r }
+        let corner = CGPoint(x: abs(r.minX - anchor.x) < 0.01 ? r.maxX : r.minX, y: abs(r.minY - anchor.y) < 0.01 ? r.maxY : r.minY)
+        return resized(a, original: original, anchor: anchor, to: guides.snap(corner: corner, keeping: a.type == "Stamp" ? anchor : nil, reach: reach))
     }
 
     /// Option-drag duplicates text boxes, and moved areas while the Move Area tool is active.
@@ -581,6 +613,10 @@ final class CanvasView: PDFView {
     }
 
     @objc func paste(_ sender: Any?) {
+        if let writer {                                                  // into the text, like with the insertion point in it
+            if WriteTextView.picture(on: .general) == nil { select(nil); writer.focus() }
+            return writer.view.paste(sender)
+        }
         if let images = NSPasteboard.general.readObjects(forClasses: [NSImage.self]) as? [NSImage], let img = images.first {
             placeImage(img)
         } else { NSSound.beep() }
@@ -789,7 +825,8 @@ final class CanvasView: PDFView {
             self?.editor?.removeFromSuperview(); self?.editor = nil; self?.editorPage = nil
             commit(apply ? text : nil)
             self?.workspace?.autoOCR?.kick()
-            self?.window?.makeFirstResponder(self)
+            guard let writer = self?.writer else { self?.window?.makeFirstResponder(self); return }
+            if !(self?.window?.firstResponder is WriteTextView) { writer.focus() }          // unless a click into the text ended it
         }
         addSubview(ed)
         editor = ed
@@ -822,6 +859,12 @@ final class CanvasView: PDFView {
             } else if let l = lineSelection {
                 overlay.setFrame(convert(liveRect ?? l.fit.cover, from: l.page))
             } else { overlay.setFrame(nil) }
+            if drag != nil, let page = dragPage {
+                let box = page.bounds(for: .cropBox)
+                func line(_ a: CGPoint, _ b: CGPoint) -> (CGPoint, CGPoint) { (convert(a, from: page), convert(b, from: page)) }
+                overlay.setGuides([guides.x.map { line(CGPoint(x: $0, y: box.minY), CGPoint(x: $0, y: box.maxY)) },
+                                   guides.y.map { line(CGPoint(x: box.minX, y: $0), CGPoint(x: box.maxX, y: $0)) }].compactMap { $0 })
+            } else { overlay.setGuides([]) }
             // 2. fields to fill in
             var open: [CGRect] = [], done: [CGRect] = []
             if let ws = workspace, ws.tool == .fill {

@@ -514,15 +514,54 @@ final class WriteTextView: NSTextView {
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [.rtfd, .rtf, .string] }
 
     override func paste(_ sender: Any?) {
-        let pb = NSPasteboard.general
-        if let canvas = body?.canvas, let at = body?.caretPoint, let image = Self.picture(on: pb) {
-            canvas.placeImage(image, at: at.point, on: at.page)
-        } else { super.paste(sender) }
+        if !placePicture(from: .general) { super.paste(sender) }
     }
 
+    func placePicture(from pb: NSPasteboard) -> Bool {
+        guard let canvas = body?.canvas, let at = body?.caretPoint, let image = Self.picture(on: pb) else { return false }
+        canvas.placeImage(image, at: at.point, on: at.page)
+        return true
+    }
+
+    // Files and pictures that also carry their name or address as text land on the text view instead of the window.
+    private func isObject(_ info: NSDraggingInfo) -> Bool {
+        let pb = info.draggingPasteboard
+        return info.draggingSource as? NSTextView == nil && (pb.types?.contains(.fileURL) == true || Self.picture(on: pb) != nil)
+    }
+
+    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation { isObject(info) ? .copy : super.draggingEntered(info) }
+    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation { isObject(info) ? .copy : super.draggingUpdated(info) }
+    override func prepareForDragOperation(_ info: NSDraggingInfo) -> Bool { isObject(info) || super.prepareForDragOperation(info) }
+
+    override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
+        guard isObject(info) else { return super.performDragOperation(info) }
+        guard let canvas = body?.canvas, let ws = canvas.workspace else { return false }
+        let p = canvas.convert(info.draggingLocation, from: nil)
+        return DropHandler.handle(ws, pasteboard: info.draggingPasteboard, at: canvas.isFlipped ? p : CGPoint(x: p.x, y: canvas.bounds.height - p.y))
+    }
+
+    override func concludeDragOperation(_ info: NSDraggingInfo?) {
+        if let info, isObject(info) { return }
+        super.concludeDragOperation(info)
+    }
+
+    override func mouseMoved(with event: NSEvent) { if !overObject(event) { super.mouseMoved(with: event) } }
+    override func cursorUpdate(with event: NSEvent) { if !overObject(event) { super.cursorUpdate(with: event) } }
+
+    /// A placed picture lies above the text: arrow instead of the text cursor.
+    private func overObject(_ event: NSEvent) -> Bool {
+        guard let canvas = body?.canvas, canvas.placedObject(at: canvas.convert(event.locationInWindow, from: nil)) else { return false }
+        NSCursor.arrow.set()
+        return true
+    }
+
+    /// Browsers add the address of a picture as text; other text comes first.
     static func picture(on pb: NSPasteboard) -> NSImage? {
         let types = pb.types ?? []
-        guard types.contains(.fileURL) || !types.contains(where: { [.string, .rtf, .rtfd].contains($0) }) else { return nil }
+        if !types.contains(.fileURL) {
+            if types.contains(.rtf) || types.contains(.rtfd) { return nil }
+            if types.contains(.string), pb.string(forType: .string)?.wholeMatch(of: /\s*(https?|data):\S+\s*/) == nil { return nil }
+        }
         return (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first
     }
 }

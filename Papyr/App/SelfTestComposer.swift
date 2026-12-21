@@ -46,6 +46,9 @@ enum SelfTestComposer {
 
         await writing(check)
         await pictures(check)
+        await guides(check)
+        await dropping(check)
+        await twoDocuments(check)
         await undoAcrossPages(check)
         await fixing(check)
         await opening(check)
@@ -245,6 +248,144 @@ enum SelfTestComposer {
         check(body.writing && r.page is VeiledPage, "picture: still writing afterwards")
         shoot(r, body)
         r.window.close()
+    }
+
+    /// Alignment guides while a picture is moved or resized, with the Write tool.
+    private static func guides(_ check: (Bool, String) -> Void) async {
+        let (r, body) = rig(String(repeating: sentence, count: 10))
+        r.gesture { r.canvas.placeImage(picture, at: CGPoint(x: 300, y: 300), on: r.page) }
+        guard let a = r.annotations.first else { return check(false, "guides: picture placed") }
+        let page = r.page.bounds(for: .cropBox), b0 = a.bounds
+        func grab() -> CGPoint { let p = CGPoint(x: a.bounds.midX + 7, y: a.bounds.midY + 5); r.press(at: p); return p }
+        func carry(_ dx: CGFloat, _ dy: CGFloat, flags: NSEvent.ModifierFlags = []) -> Int {
+            let p = grab(), end = CGPoint(x: p.x + dx, y: p.y + dy)
+            r.dragTo(CGPoint(x: p.x + dx / 2, y: p.y + dy / 2), flags: flags); r.dragTo(end, flags: flags)
+            let n = r.canvas.guidesShown
+            r.release(at: end)
+            return n
+        }
+        var shown = 0
+        r.gesture { shown = carry(page.midX - b0.midX + 3, 41) }
+        check(abs(a.bounds.midX - page.midX) < 0.01 && abs(a.bounds.minY - b0.minY - 41) < 0.6 && shown == 1, "guides: catches on the middle of the page (\(a.bounds.midX), \(shown) shown)")
+        check(r.canvas.guidesShown == 0, "guides: gone after the drop")
+        r.undo()
+        check(a.bounds == b0, "guides: one undo step")
+        r.gesture { shown = carry(TextBody.margin - b0.minX - 4, 41) }
+        check(abs(a.bounds.minX - TextBody.margin) < 0.01 && shown == 1, "guides: catches on the text margin (\(a.bounds.minX))")
+        r.undo()
+        r.gesture { shown = carry(page.midX - b0.midX + 3, 41, flags: .command) }
+        check(abs(a.bounds.midX - page.midX - 3) < 0.6 && shown == 0, "guides: Command moves freely (\(a.bounds.midX - page.midX))")
+        r.undo()
+        r.gesture { shown = carry(-60, 41) }
+        check(abs(a.bounds.minX - b0.minX + 60) < 0.6 && shown == 0, "guides: nothing near, nothing caught")
+        r.undo()
+
+        // its corner, with the proportions kept
+        let right = page.maxX - TextBody.margin
+        r.canvas.select((a, r.page))
+        r.gesture {
+            let c = CGPoint(x: a.bounds.maxX, y: a.bounds.maxY), to = CGPoint(x: right - 3, y: c.y + 40)
+            r.press(at: c); r.dragTo(to); shown = r.canvas.guidesShown; r.release(at: to)
+        }
+        check(abs(a.bounds.maxX - right) < 0.05 && abs(a.bounds.width / a.bounds.height - b0.width / b0.height) < 0.01 && shown == 1, "guides: a corner catches on the text margin (\(a.bounds))")
+        r.undo()
+
+        // another picture
+        r.gesture { r.canvas.placeImage(picture, at: CGPoint(x: 200, y: 600), on: r.page) }
+        guard let other = r.annotations.last, other !== a else { return check(false, "guides: second picture") }
+        r.canvas.select(nil)
+        r.gesture { shown = carry(other.bounds.minX - b0.minX + 2, 41) }
+        check(abs(a.bounds.minX - other.bounds.minX) < 0.01 && shown == 1, "guides: catches on the edge of another picture")
+        r.gesture { let p = grab(); r.dragTo(CGPoint(x: p.x + 1, y: p.y + 30)); r.key(53, "\u{1b}"); r.release(at: p) }
+        check(r.canvas.guidesShown == 0 && !r.canvas.isDragging, "guides: Escape takes them away")
+        r.gesture { r.canvas.deleteSelection() }
+        check(r.annotations.count == 1 && r.window.firstResponder === body.view, "picture: Delete removes the selected one, typing goes on")
+        r.undo()
+        check(r.annotations.count == 2, "picture: undo of Delete")
+
+        for i in 0..<500 { r.page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 10 + i, y: 20 + i, width: 9, height: 9), forType: .square, withProperties: nil)) }
+        let t = Date()
+        var many = AlignmentGuides(on: r.page, without: a, margin: TextBody.margin)
+        let made = Date().timeIntervalSince(t) * 1000, t2 = Date()
+        for i in 0..<100 { _ = many.snap(b0.offsetBy(dx: CGFloat(i), dy: 0), reach: 5) }
+        let each = Date().timeIntervalSince(t2) * 10
+        check(made < 20 && each < 1, "guides: 500 objects: \(String(format: "%.1f", made)) ms once, \(String(format: "%.3f", each)) ms per event")
+        r.window.close()
+    }
+
+    /// A drag from another app.
+    private final class Drop: NSObject, @MainActor NSDraggingInfo {
+        let draggingPasteboard: NSPasteboard, draggingLocation: NSPoint
+        weak var draggingDestinationWindow: NSWindow?
+        @MainActor init(_ pb: NSPasteboard, at p: NSPoint, in window: NSWindow) { draggingPasteboard = pb; draggingLocation = p; draggingDestinationWindow = window; super.init() }
+        var draggingSourceOperationMask: NSDragOperation { .copy }
+        var draggedImageLocation: NSPoint { draggingLocation }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 1 }
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+        func resetSpringLoading() {}
+    }
+
+    /// Pictures and files dropped on the text or pasted into it (own pasteboard, the user's stays as it is).
+    private static func dropping(_ check: (Bool, String) -> Void) async {
+        let (r, body) = rig(String(repeating: sentence, count: 10))
+        let pb = NSPasteboard(name: NSPasteboard.Name("papyr-selftest-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        guard let tiff = picture.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return check(false, "drop: picture") }
+        func fill(_ items: [(NSPasteboard.PasteboardType, Data)]) { pb.clearContents(); pb.declareTypes(items.map(\.0), owner: nil); for (t, d) in items { pb.setData(d, forType: t) } }
+        let address = Data("https://example.com/a.png".utf8), words = Data("Plain words".utf8), length = body.storage.length
+
+        fill([(.tiff, tiff)]); check(WriteTextView.picture(on: pb) != nil, "paste: a picture")
+        fill([(.tiff, tiff), (.string, address)]); check(WriteTextView.picture(on: pb) != nil, "paste: a picture with its address")
+        fill([(.tiff, tiff), (.string, words)]); check(WriteTextView.picture(on: pb) == nil, "paste: text that comes with a picture stays text")
+        fill([(.string, address)]); check(WriteTextView.picture(on: pb) == nil, "paste: an address alone is text")
+        fill([(.tiff, tiff), (.string, address)])
+        r.gesture { check(body.view.placePicture(from: pb), "paste: placed") }
+        check(r.annotations.count == 1 && r.annotations.first?.wrapsText == true && r.canvas.selected != nil && body.storage.length == length, "paste: a picture is placed on the page and selected")
+        r.undo()
+
+        let at = CGPoint(x: 250, y: 400), view = body.view
+        func drop() -> Bool {
+            let d = Drop(pb, at: r.canvas.convert(r.canvas.convert(at, from: r.page), to: nil), in: r.window)
+            return view.draggingEntered(d) == .copy && view.draggingUpdated(d) == .copy && view.prepareForDragOperation(d) && view.performDragOperation(d)
+        }
+        r.gesture { check(drop(), "drop: a picture with its address is taken") }
+        let b = r.annotations.first?.bounds ?? .zero
+        check(r.annotations.count == 1 && abs(b.midX - at.x) < 1 && abs(b.midY - at.y) < 1 && body.storage.length == length, "drop: it lies where it was dropped (\(b.midX), \(b.midY))")
+        r.undo()
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-drop-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try? png.write(to: file)
+        fill([(.fileURL, Data(file.absoluteString.utf8)), (.string, Data(file.lastPathComponent.utf8))])
+        r.file.history.beginUndoGrouping()
+        let taken = drop()
+        for _ in 0..<40 where r.annotations.isEmpty { await rest(50) }
+        r.file.history.endUndoGrouping()
+        check(taken && r.annotations.count == 1 && body.storage.length == length, "drop: a picture file is placed, its name is not typed")
+        r.window.close()
+    }
+
+    private static func twoDocuments(_ check: (Bool, String) -> Void) async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-two-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let one = ComposerDraft.claim(in: folder), two = ComposerDraft.claim(in: folder)
+        let (a, first) = rig("First letter", draft: one), (b, second) = rig(draft: two)
+        check(second.storage.length == 0 && !b.file.isDirty && !b.file.history.canUndo && b.ws.tool == .write, "two: the second starts empty")
+        b.gesture { type("Second letter", b, second) }
+        a.gesture { a.canvas.placeImage(picture, at: CGPoint(x: 300, y: 500), on: a.page) }
+        first.saveDraft(); second.saveDraft()
+        check(one.load()?.string == "First letter" && two.load()?.string == "Second letter" && two.loadObjects()?.page(at: 0)?.annotations.isEmpty != false, "two: each has its own draft")
+        b.undo()
+        check(second.storage.length == 0 && !b.file.isDirty && first.storage.string == "First letter" && a.annotations.count == 1 && a.file.isDirty, "two: undo stays in its document")
+        one.release(); two.release()
+        a.window.close(); b.window.close()
     }
 
     /// What a view draws, as a PDF page of its size (`dataWithPDF` rounds to pixels).

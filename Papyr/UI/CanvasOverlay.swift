@@ -6,14 +6,14 @@ import PDFKit
 final class CanvasOverlay: NSView {
     private let cover = CALayer(), preview = CALayer()
     private let openFields = CAShapeLayer(), filledFields = CAShapeLayer()
-    private let shape = CAShapeLayer(), frameLine = CAShapeLayer(), handles = CAShapeLayer()
+    private let shape = CAShapeLayer(), guides = CAShapeLayer(), frameLine = CAShapeLayer(), handles = CAShapeLayer()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         autoresizingMask = [.width, .height]
-        for l in [openFields, filledFields, cover, preview, shape, frameLine, handles] {
+        for l in [openFields, filledFields, cover, preview, shape, guides, frameLine, handles] {
             l.isHidden = true
             l.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "path": NSNull(), "hidden": NSNull(), "frame": NSNull(),
                          "backgroundColor": NSNull(), "strokeColor": NSNull(), "fillColor": NSNull(), "lineWidth": NSNull(), "opacity": NSNull()]
@@ -22,6 +22,7 @@ final class CanvasOverlay: NSView {
         preview.contentsGravity = .resize
         frameLine.fillColor = nil; frameLine.lineWidth = 1.5
         handles.fillColor = NSColor.white.cgColor; handles.lineWidth = 1.5
+        guides.strokeColor = NSColor.systemPink.cgColor; guides.lineWidth = 1
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -49,6 +50,18 @@ final class CanvasOverlay: NSView {
         for c in points { p.addRect(CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8)) }
         handles.path = p
     }
+
+    /// Lines the dragged object has caught on, each from edge to edge of the page.
+    func setGuides(_ lines: [(CGPoint, CGPoint)]) {
+        guidesShown = lines.count
+        guides.isHidden = lines.isEmpty
+        guard !lines.isEmpty else { return }
+        let p = CGMutablePath()
+        for (a, b) in lines { p.move(to: a); p.addLine(to: b) }
+        guides.path = p
+    }
+
+    private(set) var guidesShown = 0
 
     func setFields(open: [CGRect], filled: [CGRect]) {
         for (layer, rects, fill, line) in [(openFields, open, 0.13, 0.45), (filledFields, filled, 0.05, 0.2)] {

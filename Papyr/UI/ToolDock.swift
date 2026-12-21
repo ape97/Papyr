@@ -15,7 +15,7 @@ struct ToolDock: View {
             GlassEffectContainer(spacing: 6) {
                 if folded { bubble } else {
                     // smaller buttons before anything runs out of a narrow window
-                    ViewThatFits(in: .horizontal) { palette(38); palette(33); palette(28) }
+                    ViewThatFits(in: .horizontal) { palette(38); palette(33); palette(28); palette(22) }
                         .panelGlass(in: .rect(cornerRadius: 18))
                         .glassEffectID("tools", in: glass)
                         .padding(.horizontal, ws.hasBody ? 46 : 0)          // one button more: clear of the page number
@@ -33,7 +33,7 @@ struct ToolDock: View {
             ForEach(ws.tools) { tool in
                 Button { withAnimation(.snappy(duration: 0.22)) { ws.tool = tool } } label: {
                     Image(systemName: tool.symbol)
-                        .font(.system(size: width < 30 ? 14 : 16, weight: .medium))
+                        .font(.system(size: width < 25 ? 12 : width < 30 ? 14 : 16, weight: .medium))
                         .frame(width: width, height: 34)
                         .foregroundStyle(ws.tool == tool ? Color.white : Color.primary)
                         .background {

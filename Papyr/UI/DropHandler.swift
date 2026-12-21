@@ -36,6 +36,16 @@ enum DropHandler {
         return accepted
     }
 
+    /// The same from a pasteboard: what lands on the text being written.
+    static func handle(_ ws: Workspace, pasteboard pb: NSPasteboard, at point: CGPoint) -> Bool {
+        let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        for url in urls { dropFile(ws, url: url, at: point, imagesAsPages: false) }
+        if !urls.isEmpty { return true }
+        guard let image = (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage])?.first else { return false }
+        dropImage(ws, image: image, at: point, asPage: false)
+        return true
+    }
+
     private static func dropFile(_ ws: Workspace, url: URL, at point: CGPoint?, imagesAsPages: Bool) {
         Task { @MainActor in
             guard let url = await Actions.downloaded(ws, url) else { return }

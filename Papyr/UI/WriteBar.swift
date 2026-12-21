@@ -183,6 +183,9 @@ struct WriteBar: View {
             .pickerStyle(.menu).fixedSize().labelsHidden().help("Page Size")
             Button { ws.body?.openTextFile { ws.show($0.localizedDescription) } } label: { Image(systemName: "doc.text") }
                 .buttonStyle(.borderless).help("Open Text File…").accessibilityLabel("Open Text File…")
+            if ws.hasSelectedAnnotation {
+                Button("Delete", systemImage: "trash", role: .destructive) { ws.canvas?.deleteSelection() }
+            }
         }
         .contextGlass()
     }
