@@ -47,6 +47,9 @@ final class CanvasView: PDFView {
         NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged), name: .PDFViewScaleChanged, object: self)
         NotificationCenter.default.addObserver(self, selector: #selector(annotationLayersChanged), name: Self.annotationsDidChange, object: self)
         NotificationCenter.default.addObserver(self, selector: #selector(annotationLayersChanged), name: Self.pageDrawingComplete, object: nil)
+        // PDFKit reads scans on screen by itself and slips the words into the open page, but not into the saved file: the page
+        // then looks searchable and Papyr's own recognition would skip it. (No public switch.)
+        if responds(to: NSSelectorFromString("setDocumentAnalysisEnabled:")) { setValue(false, forKey: "documentAnalysisEnabled") }
         observeScrolling()
         overlay.frame = bounds
         addSubview(overlay)

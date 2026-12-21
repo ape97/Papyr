@@ -107,14 +107,14 @@ final class FormFill: NSObject, NSTextViewDelegate {
 
     private struct Change { let redo: () -> Void; let undo: () -> Void }
 
-    /// `text` as it goes into a field with a fixed number of characters (comb boxes, maxLength): a dotted date may
-    /// drop its dots (ddMMyyyy). Nil when it still does not fit: better empty than cut off.
-    private static func fitted(_ text: String, into f: FormField) -> String? {
+    /// `text` as it goes into a field with a fixed number of characters (comb boxes, maxLength): a date may drop
+    /// its dots or slashes (ddMMyyyy). Nil when it still does not fit: better empty than cut off.
+    static func fitted(_ text: String, into f: FormField) -> String? {
         guard f.kind != .checkbox else { return text }
         let limit = f.widget?.maximumLength ?? f.cells
         var out = f.widget == nil && f.kind == .comb ? text.filter { !$0.isWhitespace } : text
         // under ten characters dd.MM.yyyy cannot stand in full
-        if limit > 0, limit < 10, let m = out.wholeMatch(of: /(\d{1,2})\.(\d{1,2})\.(\d{4})/) {
+        if limit > 0, limit < 10, let m = out.wholeMatch(of: /(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})/) {
             out = [m.1, m.2].map { $0.count < 2 ? "0" + $0 : String($0) }.joined() + m.3
         }
         return limit > 0 && out.count > limit ? nil : out
@@ -288,16 +288,21 @@ final class FormFill: NSObject, NSTextViewDelegate {
         showSuggestions(for: f, on: page)
     }
 
-    /// Tab and Shift-Tab go to the next or previous field.
-    /// Fields with a fixed number of characters take no more than fit (a dotted date may, it loses its dots later).
+    /// Whether typing may lead to `text`: no more than fits, only a date on its way to ddMMyyyy may be longer.
+    static func accepts(_ text: String, in f: FormField) -> Bool {
+        let limit = f.widget?.maximumLength ?? f.cells
+        return fitted(text, into: f) != nil || (8..<10).contains(limit) && text.wholeMatch(of: /\d{1,2}[.\/]\d{1,2}[.\/]\d{0,4}/) != nil
+    }
+
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString new: String?) -> Bool {
         guard let new, !new.isEmpty, let (page, index) = editing, let f = fields(on: page)?[index] else { return true }
         let text = (textView.string as NSString).replacingCharacters(in: range, with: new)
-        if Self.fitted(text, into: f) != nil || text.count <= 10 && text.allSatisfy({ $0.isNumber || $0 == "." }) { return true }
+        if Self.accepts(text, in: f) { return true }
         NSSound.beep()
         return false
     }
 
+    /// Tab and Shift-Tab go to the next or previous field.
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.insertTab(_:)) || selector == #selector(NSResponder.insertBacktab(_:)) else { return false }
         step(selector == #selector(NSResponder.insertTab(_:)) ? 1 : -1)

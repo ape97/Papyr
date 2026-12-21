@@ -123,10 +123,10 @@ enum ContactLabel {
     }
 
     private static let table: [(ContactKey, String)] = [
-        (.givenName, "vorname, vornamen, first name, given name, forename, prenom, nombre, nombre de pila, nome"),
+        (.givenName, "vorname, vornamen, first name, first names, given name, given names, forename, prenom, nombre, nombre de pila, nome"),
         (.familyName, "nachname, familienname, zuname, last name, family name, surname, nom de famille, apellido, apellidos, cognome"),
-        (.fullName, "name, full name, your name, ihr name, vor und nachname, vor und zuname, vorname name, vorname nachname, vorname und name, vorname und nachname, first and last name, nom, nombre y apellidos, nome e cognome, nombre completo"),
-        (.familyGiven, "name vorname, nachname vorname, familienname vorname, name und vorname, last name first name, surname first name, nom prenom, nom et prenom, apellidos y nombre, cognome e nome, cognome nome"),
+        (.fullName, "name, full name, your name, ihr name, vor und nachname, vor und zuname, vor und familienname, first name last name, first name and last name, given name and surname, given names and surname, vorname name, vorname nachname, vorname und name, vorname und nachname, first and last name, nom, nombre y apellidos, nome e cognome, nombre completo"),
+        (.familyGiven, "name vorname, name vornamen, nachname vorname, nachname vornamen, familienname vorname, familienname vornamen, name und vorname, name und vornamen, surname given name, surname given names, last name given name, family name given name, family name first name, last name first name, surname first name, nom prenom, nom et prenom, apellidos y nombre, cognome e nome, cognome nome"),
         (.street, "strasse, strasse hausnummer, strasse und hausnummer, strasse haus nr, strasse nr, strasse hnr, street, street address, street and number, street and house number, address line 1, rue, calle, via"),
         (.houseNumber, "hausnummer, haus nr, hausnr, hnr, house number, house no, numero civico"),
         (.postalCode, "plz, postleitzahl, postal code, zip, zip code, postcode, code postal, codigo postal, cap"),
@@ -140,7 +140,7 @@ enum ContactLabel {
         (.birthday, "geburtsdatum, datum der geburt, geb am, geburtstag, geboren am, date of birth, birth date, birthday, dob, date de naissance, fecha de nacimiento, data di nascita"),
         (.company, "firma, unternehmen, company, company name, firmenname, name der firma, organisation, organization, societe, empresa, azienda"),
         (.jobTitle, "beruf, berufsbezeichnung, position, job title, occupation, profession, profesion, professione"),
-        (.today, "datum, date, fecha, heutiges datum, today s date"),
+        (.today, "datum, date, fecha, heutiges datum, today s date, unterschriftsdatum"),
         (.placeDate, "ort datum, datum ort, ort und datum, place date, place and date, date and place, lieu et date, lugar y fecha, luogo e data"),
     ]
 
@@ -155,7 +155,8 @@ enum ContactLabel {
         vormund notfall notfallkontakt emergency kontaktperson bank bankname kreditinstitut institut schule school arzt arztes doctor \
         versicherung insurer insurance vermieter landlord vertreter bevollmachtigte bevollmachtigten representative witness zeuge \
         tier tieres pet empfanger recipient beneficiary enfant conjoint pere mere employeur hijo hija madre padre conyuge figlio \
-        coniuge datore verein vereins ehemann ehemanns ehemannes ehefrau gatte gattin sohn sohnes sohne tochter \
+        coniuge datore verein vereins erziehungsberechtigter sorgeberechtigte sorgeberechtigten sorgeberechtigter kin \
+        krankenkasse hausarzt hausarztes ehemann ehemanns ehemannes ehefrau gatte gattin sohn sohnes sohne tochter \
         lebenspartner lebenspartners lebenspartnerin lebensgefahrte lebensgefahrtin geschwister bruder schwester \
         wife husband son sons daughter daughters brother sister sibling
         """.split(separator: " ").map(String.init))
@@ -169,6 +170,17 @@ enum ContactLabel {
         block capitals letters print printed druckbuchstaben druckschrift blockschrift heute heutiges current \
         tt mm jj jjjj dd yy yyyy unterschrift signature signing
         """.split(separator: " ").map(String.init))
+
+    /// Words that may stand around any other detail ("Telefon tagsüber (optional)").
+    private static let remark: Set<String> = Set("""
+        optional freiwillig freiwillige angabe angaben required pflichtfeld falls vorhanden ggf wenn if any available fur for ruckfragen \
+        tagsuber abends privat private privatadresse geschaftlich dienstlich home work daytime evening day night contact kontakt \
+        aktuelle aktueller aktuelles current permanent residence residential erreichbar unter rufname geburtsname maiden line \
+        nr no nummer number state bundesland province county staat in at und and or oder et y e bei mit with inkl including vorwahl \
+        area code legal person personal personliche main haupt primary mr mrs ms herr frau
+        """.split(separator: " ").map(String.init))
+
+    private static let known = filler.union(remark).union(keywords.flatMap(\.words))
 
     /// Words in a heading that lead back to the user's own part of a form.
     private static let section: Set<String> = Set("""
@@ -196,6 +208,9 @@ enum ContactLabel {
             let same = Set(keywords.filter { $0.key == best.key && $0.words.count == 1 }.flatMap(\.words))
             let rest = w[..<best.at] + w[(best.at + best.count)...]
             guard rest.allSatisfy({ same.contains($0) || filler.contains($0) || $0.allSatisfy(\.isNumber) }) else { return nil }
+        } else {
+            // "IP address", "Ort des Unfalls": a word that is no part of any known label asks for something else ("Vorname(n)" is fine)
+            guard w.allSatisfy({ $0.count == 1 || known.contains($0) || $0.allSatisfy(\.isNumber) }) else { return nil }
         }
         return best.key
     }

@@ -223,7 +223,10 @@ enum SelfTestForms {
             ("Date", .today), ("Name of applicant", .fullName), ("Prénom", .givenName), ("Nom de famille", .familyName), ("Code postal", .postalCode),
             ("Apellidos", .familyName), ("Fecha de nacimiento", .birthday), ("Indirizzo", .fullAddress), ("Cognome", .familyName),
             ("Name des Kindes", nil), ("Name of employer", nil), ("Anschrift des Arbeitgebers", nil), ("Vorname der Mutter", nil), ("Child's name", nil),
-            ("Name des Vereins", nil), ("Emergency contact phone", nil), ("Geburtsort", nil), ("Place of birth", nil), ("Kontonummer", nil),
+            ("Name des Vereins", nil), ("Emergency contact phone", nil), ("Geburtsort", nil), ("Vor- und Familienname", .fullName), ("Name, Vornamen", .familyGiven),
+            ("Surname, Given names", .familyGiven), ("First Name and Last Name", .fullName), ("Vorname(n)", .givenName), ("Telefon tagsüber (optional)", .phone),
+            ("Straße, Hausnummer", .street), ("PLZ, Ort", .postalCity), ("Ort des Unfalls", nil), ("IP address", nil), ("Telefon Hausarzt", nil),
+            ("Next of kin phone", nil), ("Anschrift der Krankenkasse", nil), ("Name des Kindes", nil), ("Unterschriftsdatum", .today), ("Company name", .company), ("Place of birth", nil), ("Kontonummer", nil),
             ("Betrag in Euro", nil), ("Bitte beschreiben Sie hier ausführlich den Hergang mit Datum und Ort", nil), ("Lastschrift", nil),
             // other people
             ("Vorname des Ehemanns", nil), ("Name der Ehefrau", nil), ("Name, Vorname (Sohn)", nil), ("Name der Tochter", nil),
@@ -234,6 +237,12 @@ enum SelfTestForms {
             ("Expiry date", nil), ("Name of the product", nil), ("Datum (TT.MM.JJJJ)", .today), ("Date of signature", .today),
             ("Today's date", .today), ("Name (in Druckbuchstaben)", .fullName), ("Name des Antragstellers", .fullName), ("1. Name", .fullName),
         ]
+        for (limit, text, fits, into) in [(5, "123456", false, nil), (5, "12345", true, "12345"), (8, "1.2.1990", true, "01021990"), (8, "01.02.1990", true, "01021990"),
+                                          (8, "01.02.19", true, "01.02.19"), (8, "1/5/2026", true, "01052026"), (8, "123456789", false, nil), (0, "anything at all", true, "anything at all")] as [(Int, String, Bool, String?)] {
+            let f = FormField(rect: .zero, kind: .comb, label: "", detail: nil, source: .detected, cells: limit)
+            let want = limit == 0 ? "anythingatall" : into
+            check(FormFill.accepts(text, in: f) == fits && FormFill.fitted(text, into: f) == want, "forms: \"\(text)\" in \(limit) boxes (\(FormFill.fitted(text, into: f) ?? "-"))")
+        }
         let wrong = table.filter { ContactLabel.match($0.0) != $0.1 }.map { "\($0.0)->\(ContactLabel.match($0.0)?.rawValue ?? "-")" }
         check(wrong.isEmpty, "forms: label matching, \(table.count) labels \(wrong)")
         check(me.value(for: .familyGiven) == "Beispiel, Erika" && me.value(for: .street) == "Musterweg 12a"
@@ -552,5 +561,20 @@ enum SelfTestForms {
         check(child.count == 2 && r.ws.forms.suggestions(for: child[1], on: p).first?.value == "Erika",
               "forms: a field in such a section still offers its suggestion on click")
         r.view.document = nil
+
+        // a long heading in plain size opens such a section too; the date of a signature is a date, "date, signature" one line for both
+        let q = page(a4) { pen in
+            func row(_ label: String, _ y: CGFloat) { pen.text(label, 40, y); pen.line(180, y - 2, 390, y - 2) }
+            row("Nachname:", 760)
+            pen.text("Angaben zum Kind, für das Kindergeld beantragt wird", 40, 724); row("Vorname:", 696)
+        }
+        let s = await fill(q)
+        check(contents(q) == ["Beispiel"], "forms: a long heading about a child counts (\(contents(q)))")
+        s.view.document = nil
+        let d = page(a4) { pen in
+            for (i, l) in ["Date of signature:", "Datum der Unterschrift:", "Datum, Unterschrift:"].enumerated() { pen.text(l, 40, 700 - CGFloat(i) * 40); pen.line(180, 698 - CGFloat(i) * 40, 390, 698 - CGFloat(i) * 40) }
+        }
+        let kinds = FormDetector.detect(d).map(\.kind)
+        check(kinds == [.date, .date, .signature], "forms: date of a signature against a signature line (\(kinds))")
     }
 }

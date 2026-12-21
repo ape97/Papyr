@@ -248,7 +248,8 @@ enum FormDetector {
                 : left(of: w.rect, text, others: input.widgets.map(\.rect)) ?? above(w.rect, text) ?? below(w.rect.minY, w.rect, text)
             var f = field(w.rect, w.kind, label?.text ?? "", .widget)
             // the visible label decides; a label naming someone else is not overruled by the field's internal name
-            if f.detail == nil, label == nil || ContactLabel.words(label!.text).count > 9 {
+            let words = ContactLabel.words(label?.text ?? "")
+            if f.detail == nil, words.isEmpty || words.count > 9 && !ContactLabel.namesOther(words) {
                 f.detail = w.names.lazy.compactMap(ContactLabel.match).first
                 f.kind = kind(f.kind, f.detail, f.label)
             }
@@ -329,7 +330,8 @@ enum FormDetector {
         var size: CGFloat = 0                                // of the heading whose foreign section is open, 0: none
         for t in text.sorted(by: { $0.rect.midY > $1.rect.midY }) {
             let words = ContactLabel.words(t.text)
-            guard !words.isEmpty, words.count <= 6 else { continue }
+            // a longer one only when it looks like a heading ("Angaben zum Kind, für das Kindergeld beantragt wird")
+            guard !words.isEmpty, words.count <= 6 || words.count <= 15 && (t.rect.height > body * 1.15 || ContactLabel.opensSection([words[0]])) else { continue }
             let other = ContactLabel.namesOther(words)
             // only a heading of the same rank that clearly starts something new closes the section
             guard other || size > 0 && t.rect.height >= size * 0.85 && (t.rect.height > body * 1.15 || ContactLabel.opensSection(words)) else { continue }
@@ -346,6 +348,8 @@ enum FormDetector {
     private static func kind(_ kind: FieldKind, _ detail: ContactKey?, _ label: String) -> FieldKind {
         guard kind == .text else { return kind }
         let w = ContactLabel.words(label)
+        // "Date of signature" asks for the date, "Date, signature" is one line for both
+        if detail == .today, !label.contains(where: { ",/&|".contains($0) }), w.contains("unterschriftsdatum") || w.contains(where: { ["of", "der"].contains($0) }) || w.last == "date" && w.count > 1 { return .date }
         if w.contains(where: { $0.hasPrefix("unterschrift") || $0.hasPrefix("signatur") }) { return .signature }
         if detail == .birthday || detail == .today || detail == .placeDate || w.contains(where: { $0 == "date" || $0.hasSuffix("datum") }) { return .date }
         return .text

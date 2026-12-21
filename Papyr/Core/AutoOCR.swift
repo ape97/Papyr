@@ -32,6 +32,8 @@ final class AutoOCR {
     private var total = 0, finished = 0
     private var task: Task<Void, Never>?
     private var running = false
+    /// Asked to go on while a pass was just ending: that pass may have looked at the pages already.
+    private var again = false
 
     init(file: PDFFile) {
         self.file = file
@@ -40,13 +42,15 @@ final class AutoOCR {
 
     /// Starts (or continues) the background pass; cheap to call whenever the visible page or the page list changes.
     func kick() {
-        guard Self.enabled, !running, !file.pdf.isLocked else { return }
+        guard Self.enabled, !file.pdf.isLocked else { return }
+        if running { again = true; return }
         task = Task(priority: .utility) { [weak self] in await self?.drain() }
     }
 
     func cancel() {
         task?.cancel()
         task = nil
+        again = false
     }
 
     private struct Result: @unchecked Sendable {
@@ -62,7 +66,16 @@ final class AutoOCR {
     func drain() async {
         guard !running else { return }
         running = true
-        defer { running = false }
+        repeat {
+            again = false
+            await pass()
+        } while again && !Task.isCancelled
+        running = false
+        if again { again = false; kick() }         // cancelled and started anew meanwhile
+        if finished >= total { total = 0; finished = 0; onProgress(nil) }
+    }
+
+    private func pass() async {
         await withTaskGroup(of: Result.self) { group in
             var inflight = 0
             while !Task.isCancelled {
@@ -95,7 +108,6 @@ final class AutoOCR {
             group.cancelAll()
             while await group.next() != nil {}
         }
-        if finished >= total { total = 0; finished = 0; onProgress(nil) }
     }
 
     private func publish() { if total > 0 { onProgress((finished, total)) } }

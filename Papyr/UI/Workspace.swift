@@ -192,7 +192,8 @@ final class Workspace {
             auto.onProgress = { [weak self] p in
                 withAnimation(.easeInOut(duration: 0.3)) { self?.ocrProgress = p.map { (done: $0.0, total: $0.1) } }
             }
-            auto.isEditing = { [weak self] page in self?.canvas?.editorPage === page }
+            // any page: swapping another one may scroll the view, which closes the editor in the middle of a word
+            auto.isEditing = { [weak self] _ in self?.canvas?.editorPage != nil }
             auto.swap = { [weak self] old, new in self?.swapPageKeepingView(old, new) ?? false }
             autoOCR = auto
         }
