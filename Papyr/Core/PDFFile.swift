@@ -42,8 +42,13 @@ final class PDFFile: ReferenceFileDocument {
     private var fixedName: String?
     /// Document of a restored draft: its annotations draw from it.
     var draftObjects: PDFDocument?
-    /// File name to offer for a new document: its first words.
-    var suggestedName: String? { var n = fixedName; onBody { n = $0.name }; return n }
+    /// Redactions were burned in: the text as it was written must not come out any other way (file name, draft).
+    private(set) var isRedacted = false
+    /// File name to offer for a new document: its first words, unless something in it is to stay unread.
+    var suggestedName: String? {
+        guard !isRedacted, Redactor.pending(in: pdf).isEmpty else { return nil }
+        var n = fixedName; onBody { n = $0.name }; return n
+    }
     let spots = NSMapTable<PDFPage, PageSpot>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
     /// Where the file came from (nil for a new, unsaved document).
     var sourceURL: URL?
@@ -207,11 +212,12 @@ final class PDFFile: ReferenceFileDocument {
     /// text on them becomes plain page content in the same step.
     func perform(_ name: String, redo: @escaping () -> Void, undo: @escaping () -> Void, pages: Bool = false, fixing: [PDFPage] = []) {
         onBody { $0.willEdit() }
-        var redo = redo, undo = undo
+        var redo = redo, undo = undo, pages = pages
         if let text = body, holdsBody(fixing) {
             let make = redo, back = undo
             redo = { [unowned self] in onBody { $0.finish() }; make(); body = nil }
             undo = { [unowned self] in back(); body = text }
+            pages = true
         }
         redo()
         changeCount += 1
@@ -271,14 +277,15 @@ final class PDFFile: ReferenceFileDocument {
     // MARK: Annotations
 
     func add(_ annotation: PDFAnnotation, to page: PDFPage, name: String = "Add") {
-        perform(name, redo: { [unowned self] in current(page).addAnnotation(annotation) },
-                undo: { [unowned self] in current(page).removeAnnotation(annotation) })
+        add([(page, annotation)], name: name)
     }
 
+    /// Redaction marks make written text plain page content: it must not flow out from under them.
     func add(_ items: [(PDFPage, PDFAnnotation)], name: String) {
         guard !items.isEmpty else { return }
         perform(name, redo: { [unowned self] in items.forEach { current($0.0).addAnnotation($0.1) } },
-                undo: { [unowned self] in items.forEach { current($0.0).removeAnnotation($0.1) } })
+                undo: { [unowned self] in items.forEach { current($0.0).removeAnnotation($0.1) } },
+                fixing: items.filter { Annotate.isRedactionMark($0.1) }.map(\.0))
     }
 
     func remove(_ annotation: PDFAnnotation, from page: PDFPage) {
@@ -437,7 +444,7 @@ final class PDFFile: ReferenceFileDocument {
             progress?(Double(n + 1) / Double(work.count))
         }
         let done = replace(pairs, name: "Apply Redactions")
-        if done > 0 { pdf.documentAttributes = [:]; metaStripped = true }   // Info and XMP may leak what was redacted
+        if done > 0 { pdf.documentAttributes = [:]; metaStripped = true; isRedacted = true }   // Info and XMP may leak what was redacted
         return done
     }
 
@@ -459,7 +466,7 @@ final class PDFFile: ReferenceFileDocument {
             if let page = OCR.rasterPage(image: image, size: size, lines: lines) { pairs.append((item.page, page)) }
         }
         let done = replace(pairs, name: "Apply Redactions")
-        if done > 0 { pdf.documentAttributes = [:]; metaStripped = true }
+        if done > 0 { pdf.documentAttributes = [:]; metaStripped = true; isRedacted = true }
         let left = Redactor.pending(in: pdf).count
         if left > 0 { throw RedactionError(pages: left) }
         return done

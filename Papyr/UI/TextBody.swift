@@ -420,19 +420,26 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
     private func restore(_ text: NSAttributedString, objects: PDFDocument?) {
         storage.setAttributedString(text)
         file?.draftObjects = objects
+        var marks: [(Int, PDFAnnotation)] = []
         for i in 0..<(objects?.pageCount ?? 0) {
             guard let from = objects?.page(at: i) else { continue }
             if i >= sheets.count { addSheets(i + 1 - sheets.count) }
-            for a in from.annotations { from.removeAnnotation(a); sheets[i].page.addAnnotation(a) }
+            for a in from.annotations {
+                from.removeAnnotation(a)
+                if Annotate.isRedactionMark(a) { marks.append((i, a)) } else { sheets[i].page.addAnnotation(a) }
+            }
         }
         file?.textEdited()
         edited()
         finish()
+        file?.add(marks.map { (sheets[$0.0].page, $0.1) }, name: String(localized: "Mark for Redaction"))
     }
 
     private func scheduleDraft() {
-        guard draft != nil else { return }
+        guard let draft else { return }
         draftTask?.cancel()
+        // Emptied again: at once, a window closed right now would leave the old text behind.
+        if isBlank { return draft.clear() }
         draftTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             if !Task.isCancelled { self?.saveDraft() }
@@ -441,7 +448,7 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
 
     func saveDraft() {
         guard let draft, let file, file.body === self || file.isDirty else { return }
-        guard file.isDirty else { return draft.clear() }
+        guard file.isDirty, file.body === self || !file.isRedacted else { return draft.clear() }
         draft.save(storage)
         let used = sheets.lastIndex { !$0.page.annotations.isEmpty }.map { $0 + 1 } ?? 0
         draft.saveObjects(sheets.prefix(used).map(\.page), size: paper.size)

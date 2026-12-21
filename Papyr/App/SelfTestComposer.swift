@@ -51,6 +51,7 @@ enum SelfTestComposer {
         await twoDocuments(check)
         await undoAcrossPages(check)
         await fixing(check)
+        await redacting(check)
         await opening(check)
         await drafts(check)
         await speed(check)
@@ -453,6 +454,50 @@ enum SelfTestComposer {
         r.redo()
         check(r.file.body == nil && !body.writing, "fixed: redo")
         r.window.close()
+    }
+
+    /// Text under a redaction mark must not flow away, nor come out as file name, draft or copy.
+    private static func redacting(_ check: (Bool, String) -> Void) async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-redact-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let draft = ComposerDraft.claim(in: folder)
+        let (r, body) = rig("Zebulon Quist owes nothing.\nSecond line stays.", draft: draft)
+        check(r.file.suggestedName?.contains("Zebulon") == true, "redact: a written text names its file")
+        r.ws.tool = .redact
+        r.gesture { r.ws.redactSearch("Zebulon Quist") }
+        check(r.ws.redactionCount == 1 && r.file.body == nil && !r.ws.tools.contains(.write), "redact: a mark fixes the text")
+        r.ws.tool = .write
+        check(r.ws.tool == .browse && !body.writing, "redact: no writing while it is marked")
+        check(r.file.suggestedName == nil, "redact: marked words are no file name")
+        body.saveDraft()
+        check(draft.load()?.string.contains("Zebulon") == true && draft.loadObjects()?.page(at: 0)?.annotations.contains(where: Annotate.isRedactionMark) == true, "redact: the draft keeps the mark with the text")
+        draft.release()
+        let again = PDFFile()
+        TextBody.start(in: again, folder: folder)
+        check(again.body == nil && Redactor.pending(in: again.pdf).first?.marks.count == 1 && again.pdf.string?.contains("Zebulon") == true, "redact: a restored draft is fixed under its mark")
+        r.undo()
+        check(r.file.body === body && r.ws.redactionCount == 0, "redact: undo takes mark and fixing back")
+        r.ws.tool = .write
+        check(body.writing, "redact: and writing goes on")
+        r.redo()
+        check(r.file.body == nil && r.ws.redactionCount == 1, "redact: redo")
+        let out = folder.appendingPathComponent("out.pdf")
+        r.gesture { _ = try? SaveService.save(r.file, choice: .copyElsewhere, askName: { out }) }
+        let text = PDFDocument(url: out)?.string ?? ""
+        let raw = (try? Data(contentsOf: out)) ?? Data()
+        check(text.contains("Second") && !text.contains("Zebulon") && !text.contains("Quist") && raw.range(of: Data("Zebulon".utf8)) == nil, "redact: the saved file does not hold the words")
+        check(r.file.suggestedName == nil, "redact: nor does the next file name")
+        body.saveDraft()
+        check(!FileManager.default.fileExists(atPath: draft.file.path), "redact: nor a draft")
+        r.window.close()
+
+        // the last way out of an empty document
+        let other = ComposerDraft.claim(in: folder)
+        let (e, blank) = rig("Gone again", draft: other)
+        blank.saveDraft()
+        e.undo()
+        check(!e.file.isDirty && !FileManager.default.fileExists(atPath: other.file.path), "draft: gone at once when everything is deleted")
+        other.release(); e.window.close()
     }
 
     /// AppKit opens files on its own queue, and SwiftUI asks for an empty document there first.

@@ -89,7 +89,7 @@ final class Workspace {
     var tool: Tool = .browse {
         didSet {
             guard tool != oldValue else { return }
-            if tool == .write, body == nil { tool = .browse; return }
+            if tool == .write, body == nil || busy != nil { tool = .browse; return }
             if tool == .image { imageFromWriting = oldValue == .write }
             if tool != .sign { oneTimeSignature = nil }
             canvas?.toolChanged()
@@ -275,7 +275,7 @@ final class Workspace {
             hasBody = body != nil
             if !hasBody {
                 if tool == .write { tool = .browse }
-                if file.suggestedName != nil { show(String(localized: "The text is now part of the pages.")) }
+                if file.suggestedName != nil || !Redactor.pending(in: file.pdf).isEmpty { show(String(localized: "The text is now part of the pages.")) }
             }
         }
         pagesRevision += 1
