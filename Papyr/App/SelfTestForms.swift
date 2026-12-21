@@ -231,14 +231,19 @@ enum SelfTestForms {
             // other people
             ("Vorname des Ehemanns", nil), ("Name der Ehefrau", nil), ("Name, Vorname (Sohn)", nil), ("Name der Tochter", nil),
             ("Lebenspartner: Vorname", nil), ("Wife's first name", nil), ("Husband's name", nil), ("Son's first name", nil),
-            ("Daughter's name", nil), ("Vorname der Person", .givenName),
+            ("Daughter's name", nil), ("Telefon des Vaters", nil), ("Anschrift des Vermieters", nil), ("Name des Vertreters", nil),
+            ("Vorname des Vormunds", nil), ("Telefon des Zeugen", nil), ("E-Mail Ansprechpartner", nil), ("Vorname der Ehegattin", nil),
+            // the same words with another meaning
+            ("Contact person phone", nil), ("Telefon der Frau", nil), ("Work address", nil), ("Anschrift der Firma", nil), ("Company address", nil),
+            ("Maiden surname", nil), ("Work phone", nil), ("Contact phone", .phone), ("Telefon (privat/geschäftlich)", .phone), ("Home address", .fullAddress),
+            ("Herr/Frau Nachname", .familyName), ("Name der Firma", .company), ("Vorname der Person", .givenName),
             // today and full name only when nothing else is asked
             ("Middle name", nil), ("Datum der Geburt", .birthday), ("Datum der Eheschließung", nil), ("Date of accident", nil),
             ("Expiry date", nil), ("Name of the product", nil), ("Datum (TT.MM.JJJJ)", .today), ("Date of signature", .today),
             ("Today's date", .today), ("Name (in Druckbuchstaben)", .fullName), ("Name des Antragstellers", .fullName), ("1. Name", .fullName),
         ]
         for (limit, text, fits, into) in [(5, "123456", false, nil), (5, "12345", true, "12345"), (8, "1.2.1990", true, "01021990"), (8, "01.02.1990", true, "01021990"),
-                                          (8, "01.02.19", true, "01.02.19"), (8, "1/5/2026", true, "01052026"), (8, "123456789", false, nil), (0, "anything at all", true, "anything at all")] as [(Int, String, Bool, String?)] {
+                                          (8, "01.02.19", true, "01.02.19"), (8, "01.02.202", true, "0102202"), (6, "1.2.90", true, "1.2.90"), (6, "01.02.90", true, "010290"), (6, "01.02.1990", false, nil), (8, "1/5/2026", true, "01052026"), (8, "123456789", false, nil), (0, "anything at all", true, "anything at all")] as [(Int, String, Bool, String?)] {
             let f = FormField(rect: .zero, kind: .comb, label: "", detail: nil, source: .detected, cells: limit)
             let want = limit == 0 ? "anythingatall" : into
             check(FormFill.accepts(text, in: f) == fits && FormFill.fitted(text, into: f) == want, "forms: \"\(text)\" in \(limit) boxes (\(FormFill.fitted(text, into: f) ?? "-"))")
@@ -571,6 +576,18 @@ enum SelfTestForms {
         let s = await fill(q)
         check(contents(q) == ["Beispiel"], "forms: a long heading about a child counts (\(contents(q)))")
         s.view.document = nil
+        // a sentence about the form itself does not lead back to the user's own part
+        for (n, sentence) in ["Ihre Angaben sind freiwillig.", "Ihre Angaben sind freiwillig und werden nur für den Kurs gespeichert"].enumerated() {
+            let v = page(a4) { pen in
+                func row(_ label: String, _ y: CGFloat) { pen.text(label, 40, y); pen.line(180, y - 2, 390, y - 2) }
+                pen.text("Angaben des Vaters", 40, 760); row("Vorname:", 730)
+                pen.text(sentence, 40, 700); row("Nachname:", 670)
+                pen.text("Angaben zur Person", 40, 640); row("Telefon:", 610)
+            }
+            let t = await fill(v)
+            check(contents(v) == ["030 000000"], "forms: a plain sentence closes no section about someone else, \(n) (\(contents(v)))")
+            t.view.document = nil
+        }
         let d = page(a4) { pen in
             for (i, l) in ["Date of signature:", "Datum der Unterschrift:", "Datum, Unterschrift:"].enumerated() { pen.text(l, 40, 700 - CGFloat(i) * 40); pen.line(180, 698 - CGFloat(i) * 40, 390, 698 - CGFloat(i) * 40) }
         }

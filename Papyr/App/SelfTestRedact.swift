@@ -11,6 +11,9 @@ enum SelfTestRedact {
         defer { try? FileManager.default.removeItem(at: dir) }
         mixedSizes(check)
         tightLines(check, dir)
+        let line = CGRect(x: 50, y: 100, width: 200, height: 12)
+        check(Redactor.cuts(CGRect(x: 60, y: 107, width: 40, height: 20), line) && !Redactor.cuts(CGRect(x: 60, y: 108, width: 40, height: 20), line),
+              "redact: a line covered almost by half loses its text, a grazed one keeps it")
         for (n, p) in SelfTestGeometry.papers.enumerated() {
             let name = "redact \(p.name)"
             let rig = SelfTestMouse.Rig(SelfTestGeometry.document(p)), page = rig.page

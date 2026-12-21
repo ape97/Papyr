@@ -61,7 +61,7 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
         let doc = PDFDocument()
         doc.insert(sheets[0].page, at: 0)
         file.pdf = doc
-        file.touch([sheets[0].page])
+        file.settle([sheets[0].page])
         file.body = self
         file.onSaved = { draft?.clear() }
         quitting = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -311,7 +311,7 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
             while count < n {
                 let page = sheets[count].page
                 VeiledPage.set(writing, on: page)
-                file.touch([page])
+                file.settle([page])
                 pdf.insert(page, at: min(pdf.index(for: sheets[count - 1].page) + 1, pdf.pageCount))
                 count += 1
             }

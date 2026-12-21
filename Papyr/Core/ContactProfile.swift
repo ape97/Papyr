@@ -158,7 +158,11 @@ enum ContactLabel {
         coniuge datore verein vereins erziehungsberechtigter sorgeberechtigte sorgeberechtigten sorgeberechtigter kin \
         krankenkasse hausarzt hausarztes ehemann ehemanns ehemannes ehefrau gatte gattin sohn sohnes sohne tochter \
         lebenspartner lebenspartners lebenspartnerin lebensgefahrte lebensgefahrtin geschwister bruder schwester \
-        wife husband son sons daughter daughters brother sister sibling
+        wife husband son sons daughter daughters brother sister sibling \
+        vaters mutters vormunds vormundes vermieters vermieterin vertreters vertreterin zeugen zeugin ansprechpartner ansprechpartners \
+        ansprechpartnerin ansprechperson ehegattin ehegattinnen gatten lebensgefahrten bruders kindesvater kindesvaters kindesmutter \
+        arbeitgeberin arztin hausarztin bevollmachtigter angehorige angehorigen angehoriger betreuer betreuers betreuerin begleitperson \
+        notfalls empfangers empfangerin banken versicherers versicherer parents fathers mothers guardians
         """.split(separator: " ").map(String.init))
 
     /// Words that may stand around "name" or "date" without changing what is asked, who the user is in a form included.
@@ -191,6 +195,18 @@ enum ContactLabel {
     static func namesOther(_ words: [String]) -> Bool { words.contains(where: foreign.contains) }
     static func opensSection(_ words: [String]) -> Bool { words.contains(where: section.contains) }
 
+    /// Known words that together ask for something the profile does not hold: "Contact person phone", "Work address",
+    /// "Telefon der Frau", "Anschrift der Firma", "Maiden surname".
+    private static func asksElse(_ w: [String], _ key: ContactKey) -> Bool {
+        let has = { (list: Set<String>) in w.contains(where: list.contains) }
+        if has(["maiden", "geburtsname"]) || has(["contact", "kontakt"]) && w.contains("person") { return true }
+        if has(["frau", "mrs", "ms"]), !has(["herr", "mr"]) { return true }
+        if key == .company { return has(["address", "adresse", "anschrift", "strasse", "street", "ort", "city", "telefon", "phone", "mail", "email"]) }
+        guard key != .jobTitle else { return false }
+        if has(["work", "geschaftlich", "dienstlich"]), !has(["home", "privat", "private"]) { return true }
+        return has(["firma", "unternehmen", "company", "organisation", "organization", "societe", "empresa", "azienda"])
+    }
+
     static func match(_ label: String) -> ContactKey? {
         let w = words(label)
         guard !w.isEmpty, w.count <= 9, !namesOther(w) else { return nil }
@@ -202,7 +218,7 @@ enum ContactLabel {
                 if best == nil || k.weight > best!.weight || (k.weight == best!.weight && i < best!.at) { best = (k.weight, i, k.key, k.words.count) }
             }
         }
-        guard let best else { return nil }
+        guard let best, !asksElse(w, best.key) else { return nil }
         // A name or today's date only when nothing else is asked: "Middle name", "Date of accident" stay empty.
         if best.key == .fullName || best.key == .today {
             let same = Set(keywords.filter { $0.key == best.key && $0.words.count == 1 }.flatMap(\.words))

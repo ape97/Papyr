@@ -108,13 +108,17 @@ final class FormFill: NSObject, NSTextViewDelegate {
     private struct Change { let redo: () -> Void; let undo: () -> Void }
 
     /// `text` as it goes into a field with a fixed number of characters (comb boxes, maxLength): a date may drop
-    /// its dots or slashes (ddMMyyyy). Nil when it still does not fit: better empty than cut off.
+    /// its dots or slashes (ddMMyyyy), also one that is still being typed. Nil when it still does not fit: better empty
+    /// than cut off.
     static func fitted(_ text: String, into f: FormField) -> String? {
         guard f.kind != .checkbox else { return text }
         let limit = f.widget?.maximumLength ?? f.cells
         var out = f.widget == nil && f.kind == .comb ? text.filter { !$0.isWhitespace } : text
         // under ten characters dd.MM.yyyy cannot stand in full
         if limit > 0, limit < 10, let m = out.wholeMatch(of: /(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})/) {
+            out = [m.1, m.2].map { $0.count < 2 ? "0" + $0 : String($0) }.joined() + m.3
+        }
+        if limit > 0, out.count > limit, let m = out.wholeMatch(of: /(\d{1,2})[.\/](\d{1,2})[.\/](\d{0,3})/) {
             out = [m.1, m.2].map { $0.count < 2 ? "0" + $0 : String($0) }.joined() + m.3
         }
         return limit > 0 && out.count > limit ? nil : out
@@ -136,13 +140,13 @@ final class FormFill: NSObject, NSTextViewDelegate {
         if old.count == 1, f.kind != .checkbox, old[0].contents == text { return nil }
         let new = text.isEmpty ? nil : annotation(text, for: f, on: page)
         guard new != nil || !old.isEmpty else { return nil }
-        return Change(redo: { old.forEach(page.removeAnnotation); if let new { page.addAnnotation(new) } },
-                      undo: { if let new { page.removeAnnotation(new) }; old.forEach(page.addAnnotation) })
+        guard let file = ws?.file else { return nil }
+        return Change(redo: { [unowned file] in let p = file.current(page); old.forEach(p.removeAnnotation); if let new { p.addAnnotation(new) } },
+                      undo: { [unowned file] in let p = file.current(page); if let new { p.removeAnnotation(new) }; old.forEach(p.addAnnotation) })
     }
 
     private func perform(_ changes: [(PDFPage, Change)], name: String) {
         guard !changes.isEmpty else { return }
-        ws?.file.touch(changes.map(\.0))
         ws?.file.perform(name, redo: { changes.forEach { $0.1.redo() } }, undo: { changes.reversed().forEach { $0.1.undo() } })
     }
 
@@ -288,11 +292,8 @@ final class FormFill: NSObject, NSTextViewDelegate {
         showSuggestions(for: f, on: page)
     }
 
-    /// Whether typing may lead to `text`: no more than fits, only a date on its way to ddMMyyyy may be longer.
-    static func accepts(_ text: String, in f: FormField) -> Bool {
-        let limit = f.widget?.maximumLength ?? f.cells
-        return fitted(text, into: f) != nil || (8..<10).contains(limit) && text.wholeMatch(of: /\d{1,2}[.\/]\d{1,2}[.\/]\d{0,4}/) != nil
-    }
+    /// Whether typing may lead to `text`: no more than fits.
+    static func accepts(_ text: String, in f: FormField) -> Bool { fitted(text, into: f) != nil }
 
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString new: String?) -> Bool {
         guard let new, !new.isEmpty, let (page, index) = editing, let f = fields(on: page)?[index] else { return true }

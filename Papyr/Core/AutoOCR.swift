@@ -32,6 +32,8 @@ final class AutoOCR {
     private var total = 0, finished = 0
     private var task: Task<Void, Never>?
     private var running = false
+    /// `task` was made but has not begun.
+    private var waiting = false
     /// Asked to go on while a pass was just ending: that pass may have looked at the pages already.
     private var again = false
 
@@ -44,12 +46,19 @@ final class AutoOCR {
     func kick() {
         guard Self.enabled, !file.pdf.isLocked else { return }
         if running { again = true; return }
-        task = Task(priority: .utility) { [weak self] in await self?.drain() }
+        if waiting { return }
+        waiting = true
+        task = Task(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }       // a newer task may be waiting by now
+            self?.waiting = false
+            await self?.drain()
+        }
     }
 
     func cancel() {
         task?.cancel()
         task = nil
+        waiting = false
         again = false
     }
 
@@ -57,8 +66,9 @@ final class AutoOCR {
         var page: PDFPage
         var ref: CGPDFPage
         var size: CGSize
+        /// The whole page; a crop is only set on the result, so undoing one made in this session can widen it again.
+        var box: CGRect
         var crop: CGRect, toDisplay: CGAffineTransform, rotation: Int
-        var annotations: Int
         var data: Data?
     }
 
@@ -82,7 +92,7 @@ final class AutoOCR {
                 while inflight < Self.maxConcurrent, Self.enabled, !isPaused(), let page = await nextPage() {
                     guard let ref = page.pageRef else { continue }
                     let size = PageGeometry.displaySize(page)
-                    let wrapped = Result(page: page, ref: ref, size: size, crop: page.bounds(for: .cropBox), toDisplay: page.transform(for: .cropBox), rotation: page.rotation, annotations: page.annotations.count, data: nil)
+                    let wrapped = Result(page: page, ref: ref, size: size, box: ref.getBoxRect(.mediaBox), crop: page.bounds(for: .cropBox), toDisplay: page.transform(for: .cropBox), rotation: page.rotation, data: nil)
                     startOrder.append(file.pdf.index(for: page))
                     inflight += 1
                     publish()
@@ -91,7 +101,7 @@ final class AutoOCR {
                         guard let image = OCR.render(ref: out.ref, size: out.size, toDisplay: out.toDisplay, dpi: AutoOCR.dpi) else { return out }
                         let fast = image.width * image.height > AutoOCR.fastAbovePixels
                         let lines = OCR.recognize(image, pageSize: out.size, fast: fast)
-                        if !lines.isEmpty { out.data = OCR.searchablePageData(ref: out.ref, crop: out.crop, toDisplay: out.toDisplay, lines: lines) }
+                        if !lines.isEmpty { out.data = OCR.searchablePageData(ref: out.ref, crop: out.box, toDisplay: out.toDisplay, lines: lines) }
                         return out
                     }
                 }
@@ -118,13 +128,13 @@ final class AutoOCR {
         guard let data = r.data, let new = PDFDocument(data: data)?.page(at: 0) else { return }
         // Recognized again once the editor is closed (the canvas kicks then).
         if isEditing(r.page) { handled.remove(id); return }
-        // The user touched the page meanwhile: drop the result and look at the page again later.
-        if r.page.annotations.count != r.annotations || r.page.bounds(for: .cropBox) != r.crop || r.page.rotation != r.rotation || isPaused() {
+        // The user turned or cropped the page meanwhile: drop the result and look at the page again later.
+        if r.page.bounds(for: .cropBox) != r.crop || r.page.rotation != r.rotation || isPaused() {
             if retries[id, default: 0] < 2 { retries[id, default: 0] += 1; handled.remove(id) }
             return
         }
         new.rotation = r.page.rotation
-        OCR.moveAnnotations(from: r.page, to: new)
+        if r.box != r.crop { new.setBounds(r.crop, for: .cropBox) }
         if swap(r.page, new) { recognizedPages += 1 }
     }
 
@@ -142,7 +152,7 @@ final class AutoOCR {
                 let id = ObjectIdentifier(page)
                 if handled.contains(id) || isEditing(page) { continue }
                 handled.insert(id)
-                if file.isTouched(page) || OCR.hasText(page) { continue }
+                if file.isSettled(page) || OCR.hasText(page) { continue }
                 total += 1
                 return page
             }
