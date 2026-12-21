@@ -46,6 +46,7 @@ Typical loop: edit, `./scripts/check.sh`, then copy `Papyr.app` from the build f
 
 The app binary understands a few environment variables used by the scripts:
 
+- `PAPYR_SELFTEST=<suite,suite>` runs only the named suites (list in `SelfTest.swift`), for quick loops.
 - `PAPYR_SELFTEST=1` runs the headless logic tests (fonts, formats, editing, redaction, encryption, OCR, metadata, mouse, sharpness) and prints `RESULT: GREEN` or `RED`.
 - `PAPYR_CORPUS=<dir>` opens every PDF of a folder (copies only!) and checks opening, text editing fidelity, redaction and saving.
 - `PAPYR_DEMO=<scene>` plays a scripted README scene on invented documents; `PAPYR_DEMO_OUT`, `PAPYR_APPEARANCE` and `PAPYR_DEMO_WIDTH` configure it. `PAPYR_DEMO_HOME` and `PAPYR_DEMO_TIMEOUT` are read by `scripts/demo-run.sh` (isolated home, run timeout), not by the app.

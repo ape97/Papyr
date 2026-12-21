@@ -55,7 +55,23 @@ enum SelfTest {
 
     // MARK: Tests
 
+    /// Suites that can run alone while developing: `PAPYR_SELFTEST=mouse,region`. The gate always runs everything.
+    private static let suites: [(String, @MainActor (@escaping (Bool, String) -> Void) async -> Void)] = [
+        ("import", { SelfTestImport.run($0) }), ("composer", { SelfTestComposer.run($0) }), ("ux", { SelfTestUX.run($0) }),
+        ("security", { SelfTestSecurity.run($0) }), ("text", { SelfTestText.run($0) }), ("meta", { SelfTestMeta.run($0) }),
+        ("fixes", { SelfTestFixes.run($0) }), ("mouse", { SelfTestMouse.run($0) }), ("region", { SelfTestRegion.run($0) }),
+        ("tools", { SelfTestTools.run($0) }), ("tools2", { SelfTestTools2.run($0) }), ("toolsui", { await SelfTestToolsUI.run($0) }),
+        ("toolslive", { await SelfTestToolsLive.run($0) }), ("sharp", { await SelfTestSharp.run($0) }),
+        ("formats", { SelfTestFormats.run($0); await SelfTestFormats.cloud($0) }), ("ocr", { await SelfTestOCR.run($0) }),
+    ]
+
     static func execute() async {
+        let wanted = Set((ProcessInfo.processInfo.environment["PAPYR_SELFTEST"] ?? "").split(separator: ",").map(String.init))
+        let chosen = suites.filter { wanted.contains($0.0) }
+        if !chosen.isEmpty {
+            for suite in chosen { await suite.1(check) }
+            return
+        }
         // Fonts
         let doc = makeSamplePDF()
         let page = doc.page(at: 0)!
@@ -243,23 +259,7 @@ enum SelfTest {
         check(!rf2.isDirty, "document is clean after saving")
         try? FileManager.default.removeItem(at: caches)
 
-        SelfTestImport.run(check)
-        SelfTestComposer.run(check)
-        SelfTestUX.run(check)
-        SelfTestSecurity.run(check)
-        SelfTestText.run(check)
-        SelfTestMeta.run(check)
-        SelfTestFixes.run(check)
-        SelfTestMouse.run(check)
-        SelfTestRegion.run(check)
-        SelfTestTools.run(check)
-        SelfTestTools2.run(check)
-        await SelfTestToolsUI.run(check)
-        await SelfTestToolsLive.run(check)
-        await SelfTestSharp.run(check)
-        SelfTestFormats.run(check)
-        await SelfTestFormats.cloud(check)
-        await SelfTestOCR.run(check)
+        for suite in suites { await suite.1(check) }
 
         if let dir = ProcessInfo.processInfo.environment["PAPYR_CORPUS"] {
             await SelfTestCorpus.run(dir: URL(fileURLWithPath: dir), check: check)
