@@ -5,7 +5,6 @@ import ScreenCaptureKit
 extension Notification.Name {
     /// Demo only: a view with `openWindow` opens the window id in `object`.
     static let papyrDemoOpenWindow = Notification.Name("papyr.demo.openWindow")
-    static let papyrDemoCreatePDF = Notification.Name("papyr.demo.createPDF")
 }
 
 /// Demo and benchmark mode (`PAPYR_DEMO=<scene>` / `PAPYR_BENCH=1`). Inert without the variables.

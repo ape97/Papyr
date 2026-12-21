@@ -22,8 +22,29 @@ final class PDFFile: ReferenceFileDocument {
     var undoManager: UndoManager?
     private(set) var changeCount = 0
     private var savedCount = 0
-    var isDirty: Bool { changeCount != savedCount }
-    func markSaved() { savedCount = changeCount }
+    var isDirty: Bool {
+        guard changeCount != savedCount else { return false }
+        var blank = false
+        onBody { blank = $0.isBlank }
+        return !blank || savedCount != 0
+    }
+    func markSaved() { savedCount = changeCount; onSaved?() }
+    func bumpChange() { changeCount += 1 }
+    /// Saved, or closed without saving: the draft of a new document is no longer needed.
+    var onSaved: (() -> Void)?
+    /// Flowing text of a new document (Write tool); nil once it became plain page content.
+    var body: PageBody? {
+        didSet {
+            guard let oldValue, oldValue !== body else { return }
+            MainActor.assumeIsolated { fixedName = oldValue.name; oldValue.detached() }
+        }
+    }
+    private var fixedName: String?
+    /// Document of a restored draft: its annotations draw from it.
+    var draftObjects: PDFDocument?
+    /// File name to offer for a new document: its first words.
+    var suggestedName: String? { var n = fixedName; onBody { n = $0.name }; return n }
+    let spots = NSMapTable<PDFPage, PageSpot>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
     /// Where the file came from (nil for a new, unsaved document).
     var sourceURL: URL?
     /// Set when the file was converted from another format (a Save then asks for a PDF name).
@@ -82,6 +103,10 @@ final class PDFFile: ReferenceFileDocument {
     /// upgraded to AES-256; PDFKit alone would write RC4-128. `protect` encrypts with a new password instead;
     /// `clear` skips encryption (only for in-memory steps that encrypt afterwards).
     func saveData(protect: Protection? = nil, clear: Bool = false) throws -> Data {
+        try withFinishedPages { try writtenData(protect: protect, clear: clear) }
+    }
+
+    private func writtenData(protect: Protection?, clear: Bool) throws -> Data {
         scrubAuthor()
         applyDefaultProducer()
         if !clear, let password = protect?.password ?? (wasEncrypted ? unlockPassword ?? "" : nil) {
@@ -103,6 +128,10 @@ final class PDFFile: ReferenceFileDocument {
     /// copy (the open document stays as it is), metadata and protection state carry over. Throws when the document is
     /// still locked or a mark cannot be burned in.
     func detachedCopy(pages: [PDFPage]? = nil) throws -> PDFFile {
+        try withFinishedPages { try copied(pages: pages?.map(current)) }
+    }
+
+    private func copied(pages: [PDFPage]?) throws -> PDFFile {
         guard !pdf.isLocked else { throw ExportError.locked }
         let doc: PDFDocument
         if let pages {
@@ -141,6 +170,7 @@ final class PDFFile: ReferenceFileDocument {
 
     /// PNGs (page number, bytes) rendered from the redacted copy at `scale` × the page size.
     func exportImages(_ pages: [PDFPage], scale: CGFloat = 3) throws -> [(number: Int, png: Data)] {
+        let pages = finished(pages)
         let numbers = pages.map { pdf.index(for: $0) + 1 }.sorted()
         let copy = try detachedCopy(pages: pages)
         return try numbers.enumerated().map { i, n in
@@ -169,8 +199,16 @@ final class PDFFile: ReferenceFileDocument {
 
     // MARK: Undo plumbing
 
-    /// Runs `redo` now and records `undo` as its inverse.
-    func perform(_ name: String, redo: @escaping () -> Void, undo: @escaping () -> Void, pages: Bool = false) {
+    /// Runs `redo` now and records `undo` as its inverse. `fixing`: pages the edit rebuilds, turns or drops; written
+    /// text on them becomes plain page content in the same step.
+    func perform(_ name: String, redo: @escaping () -> Void, undo: @escaping () -> Void, pages: Bool = false, fixing: [PDFPage] = []) {
+        onBody { $0.willEdit() }
+        var redo = redo, undo = undo
+        if let text = body, holdsBody(fixing) {
+            let make = redo, back = undo
+            redo = { [unowned self] in onBody { $0.finish() }; make(); body = nil }
+            undo = { [unowned self] in back(); body = text }
+        }
         redo()
         changeCount += 1
         record(name, redo: redo, undo: undo, pages: pages)
@@ -179,6 +217,7 @@ final class PDFFile: ReferenceFileDocument {
 
     private func record(_ name: String, redo: @escaping () -> Void, undo: @escaping () -> Void, pages: Bool) {
         undoManager?.registerUndo(withTarget: self) { me in
+            me.onBody { $0.willEdit() }
             undo()
             me.changeCount += 1
             me.record(name, redo: undo, undo: redo, pages: pages)
@@ -215,6 +254,11 @@ final class PDFFile: ReferenceFileDocument {
     private var linkIndex: (change: Int, doc: PDFDocument, index: PageLinks.Index)?
 
     func notify(pages: Bool) {
+        onBody { $0.edited() }
+        post(pages: pages)
+    }
+
+    func post(pages: Bool) {
         NotificationCenter.default.post(name: pages ? .papyrPagesChanged : .papyrContentChanged, object: self)
     }
 
@@ -222,19 +266,21 @@ final class PDFFile: ReferenceFileDocument {
 
     func add(_ annotation: PDFAnnotation, to page: PDFPage, name: String = "Add") {
         touch([page])
-        perform(name, redo: { page.addAnnotation(annotation) }, undo: { page.removeAnnotation(annotation) })
+        perform(name, redo: { [unowned self] in current(page).addAnnotation(annotation) },
+                undo: { [unowned self] in current(page).removeAnnotation(annotation) })
     }
 
     func add(_ items: [(PDFPage, PDFAnnotation)], name: String) {
         guard !items.isEmpty else { return }
         touch(items.map(\.0))
-        perform(name, redo: { items.forEach { $0.0.addAnnotation($0.1) } },
-                undo: { items.forEach { $0.0.removeAnnotation($0.1) } })
+        perform(name, redo: { [unowned self] in items.forEach { current($0.0).addAnnotation($0.1) } },
+                undo: { [unowned self] in items.forEach { current($0.0).removeAnnotation($0.1) } })
     }
 
     func remove(_ annotation: PDFAnnotation, from page: PDFPage) {
         touch([page])
-        perform("Delete", redo: { page.removeAnnotation(annotation) }, undo: { page.addAnnotation(annotation) })
+        perform("Delete", redo: { [unowned self] in current(page).removeAnnotation(annotation) },
+                undo: { [unowned self] in current(page).addAnnotation(annotation) })
     }
 
     func move(_ annotation: PDFAnnotation, from old: CGRect, to new: CGRect, name: String = "Move") {
@@ -248,24 +294,27 @@ final class PDFFile: ReferenceFileDocument {
     func index(of page: PDFPage) -> Int { pdf.index(for: page) }
 
     func rotate(_ pages: [PDFPage], by degrees: Int) {
+        let pages = finished(pages)
         touch(pages)
-        perform("Rotate", redo: { pages.forEach { $0.rotation = (($0.rotation + degrees) % 360 + 360) % 360 } },
-                undo: { pages.forEach { $0.rotation = (($0.rotation - degrees) % 360 + 360) % 360 } }, pages: true)
+        func turn(_ pages: [PDFPage], _ by: Int) { pages.forEach { $0.rotation = (($0.rotation + by) % 360 + 360) % 360 } }
+        perform("Rotate", redo: { [unowned self] in turn(pages.map(current), degrees) },
+                undo: { [unowned self] in turn(pages.map(current), -degrees) }, pages: true, fixing: pages)
     }
 
     func delete(_ pages: [PDFPage]) {
         guard !pages.isEmpty, pages.count < pdf.pageCount else { return }
+        let pages = finished(pages)
         touch(pages)
         let doc = pdf
         let positions = pages.map { (doc.index(for: $0), $0) }.sorted { $0.0 < $1.0 }
-        perform("Delete Pages", redo: { positions.reversed().forEach { doc.removePage(at: doc.index(for: $0.1)) } },
-                undo: { positions.forEach { doc.insert($0.1, at: $0.0) } }, pages: true)
+        perform("Delete Pages", redo: { [unowned self] in positions.reversed().forEach { doc.removePage(at: doc.index(for: current($0.1))) } },
+                undo: { [unowned self] in positions.forEach { doc.insert(current($0.1), at: min($0.0, doc.pageCount)) } }, pages: true, fixing: pages)
     }
 
     /// Moves `pages` (kept in document order) so they land before the page that is at `destination` now.
     /// Only the moved pages are touched – no rebuild of the whole page tree, so it stays fast on huge files.
     func move(_ pages: [PDFPage], to destination: Int) {
-        let doc = pdf
+        let doc = pdf, pages = finished(pages)
         let moving = pages.map { (doc.index(for: $0), $0) }.sorted { $0.0 < $1.0 }
         guard !moving.isEmpty else { return }
         touch(pages)
@@ -273,12 +322,12 @@ final class PDFFile: ReferenceFileDocument {
         let target = min(max(destination - shift, 0), doc.pageCount - moving.count)
         let originals = moving
         if originals.enumerated().allSatisfy({ $0.element.0 == target + $0.offset }) { return }   // already there
-        perform("Move Pages", redo: {
-            originals.reversed().forEach { doc.removePage(at: doc.index(for: $0.1)) }
-            originals.enumerated().forEach { doc.insert($1.1, at: target + $0) }
-        }, undo: {
-            originals.forEach { doc.removePage(at: doc.index(for: $0.1)) }
-            originals.forEach { doc.insert($0.1, at: $0.0) }
+        perform("Move Pages", redo: { [unowned self] in
+            originals.reversed().forEach { doc.removePage(at: doc.index(for: current($0.1))) }
+            originals.enumerated().forEach { doc.insert(current($1.1), at: min(target + $0, doc.pageCount)) }
+        }, undo: { [unowned self] in
+            originals.forEach { doc.removePage(at: doc.index(for: current($0.1))) }
+            originals.forEach { doc.insert(current($0.1), at: min($0.0, doc.pageCount)) }
         }, pages: true)
     }
 
@@ -286,7 +335,7 @@ final class PDFFile: ReferenceFileDocument {
         let doc = pdf
         let i = min(max(index, 0), doc.pageCount)
         touch(pages)
-        perform(name, redo: { pages.enumerated().forEach { doc.insert($1, at: i + $0) } },
+        perform(name, redo: { pages.enumerated().forEach { doc.insert($1, at: min(i + $0, doc.pageCount)) } },
                 undo: { pages.forEach { doc.removePage(at: doc.index(for: $0)) } }, pages: true)
         if name == "Insert Pages" { NotificationCenter.default.post(name: .papyrPagesInserted, object: self, userInfo: ["pages": pages]) }
     }
@@ -297,6 +346,7 @@ final class PDFFile: ReferenceFileDocument {
     }
 
     func duplicate(_ pages: [PDFPage]) {
+        let pages = finished(pages)
         let copies = pages.compactMap { $0.copy() as? PDFPage }
         guard let last = pages.map({ pdf.index(for: $0) }).max() else { return }
         insert(copies, at: last + 1, name: "Duplicate Pages")
@@ -315,7 +365,7 @@ final class PDFFile: ReferenceFileDocument {
     }
 
     func extract(_ pages: [PDFPage]) -> PDFDocument {
-        let out = PDFDocument()
+        let out = PDFDocument(), pages = finished(pages)
         for p in pages.sorted(by: { pdf.index(for: $0) < pdf.index(for: $1) }) {
             if let c = p.copy() as? PDFPage { out.insert(c, at: out.pageCount) }
         }
@@ -324,14 +374,14 @@ final class PDFFile: ReferenceFileDocument {
 
     /// Crops every page to `rect` (clamped to each page's own box) as one undo step.
     func crop(_ pages: [PDFPage], to rect: CGRect) {
-        let changes = pages.compactMap { p -> (PDFPage, CGRect, CGRect)? in
+        let changes = finished(pages).compactMap { p -> (PDFPage, CGRect, CGRect)? in
             let old = p.bounds(for: .cropBox), new = rect.intersection(old)
             return new.width > 10 && new.height > 10 ? (p, old, new) : nil
         }
         guard !changes.isEmpty else { return }
         touch(changes.map(\.0))
-        perform("Crop", redo: { changes.forEach { $0.0.setBounds($0.2, for: .cropBox) } },
-                undo: { changes.forEach { $0.0.setBounds($0.1, for: .cropBox) } }, pages: true)
+        perform("Crop", redo: { [unowned self] in changes.forEach { current($0.0).setBounds($0.2, for: .cropBox) } },
+                undo: { [unowned self] in changes.forEach { current($0.0).setBounds($0.1, for: .cropBox) } }, pages: true, fixing: changes.map(\.0))
     }
 
     // MARK: Redaction and OCR (page replacement)
@@ -341,7 +391,8 @@ final class PDFFile: ReferenceFileDocument {
     func replace(_ all: [(old: PDFPage, new: PDFPage)], name: String) -> Int {
         let doc = pdf
         // Pages deleted while the (slow) rebuild ran are skipped.
-        let pairs = all.filter { doc.index(for: $0.old) != NSNotFound }
+        let olds = finished(all.map(\.old))
+        let pairs = zip(olds, all).map { (old: $0, new: $1.new) }.filter { doc.index(for: $0.old) != NSNotFound }
         guard !pairs.isEmpty else { return 0 }
         touch(pairs.flatMap { [$0.old, $0.new] })
         func swap(_ items: [(from: PDFPage, to: PDFPage)]) {
@@ -359,7 +410,9 @@ final class PDFFile: ReferenceFileDocument {
             }
             links.retarget(done)
         }
-        perform(name, redo: { swap(pairs.map { ($0.old, $0.new) }) }, undo: { swap(pairs.map { ($0.new, $0.old) }) }, pages: true)
+        perform(name, redo: { [unowned self] in swap(pairs.map { (current($0.old), current($0.new)) }) },
+                undo: { [unowned self] in swap(pairs.map { (current($0.new), current($0.old)) }) },
+                pages: true, fixing: pairs.map(\.old))
         return pairs.count
     }
 
@@ -371,6 +424,7 @@ final class PDFFile: ReferenceFileDocument {
     /// Burns all pending redaction marks in. Returns the number of pages rebuilt.
     @MainActor
     func applyRedactions(dpi: CGFloat = 300, recognize: Bool = true, progress: ((Double) -> Void)? = nil) async -> Int {
+        onBody { $0.finish() }
         let work = Redactor.pending(in: pdf)
         var pairs: [(old: PDFPage, new: PDFPage)] = []
         for (n, item) in work.enumerated() {
@@ -394,6 +448,10 @@ final class PDFFile: ReferenceFileDocument {
     /// are written. Throws when a mark is left over (a page failed to render), so nothing unredacted gets saved.
     @discardableResult
     func applyRedactionsNow(dpi: CGFloat = 300) throws -> Int {
+        try withFinishedPages { try burnRedactions(dpi: dpi) }
+    }
+
+    private func burnRedactions(dpi: CGFloat) throws -> Int {
         var pairs: [(old: PDFPage, new: PDFPage)] = []
         for item in Redactor.pending(in: pdf) {
             let rects = item.marks.map(\.bounds)
@@ -414,7 +472,7 @@ final class PDFFile: ReferenceFileDocument {
     @MainActor
     func recognizeText(in pages: [PDFPage], force: Bool = false, progress: ((Double) -> Void)? = nil) async -> Int {
         var pairs: [(old: PDFPage, new: PDFPage)] = []
-        let todo = pages.filter { force || !OCR.hasText($0) }
+        let todo = finished(pages).filter { force || !OCR.hasText($0) }
         for (n, page) in todo.enumerated() {
             if let image = OCR.render(page, dpi: 250) {
                 let size = PageGeometry.displaySize(page)

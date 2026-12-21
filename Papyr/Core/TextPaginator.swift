@@ -43,10 +43,15 @@ enum TextPaginator {
         var containers = layout.textContainers
         while containers.count > 1, let last = containers.last, layout.glyphRange(for: last).length == 0 { containers.removeLast() }
 
+        return pages(of: layout, containers, pageSize: pageSize, margin: margin) ?? Importer.blankDocument()
+    }
+
+    /// Draws one page per container, exactly where a text view with the same margin shows the text.
+    static func pages(of layout: NSLayoutManager, _ containers: [NSTextContainer], pageSize: CGSize, margin: CGFloat) -> PDFDocument? {
         let out = NSMutableData()
-        guard let consumer = CGDataConsumer(data: out as CFMutableData) else { return Importer.blankDocument() }
+        guard let consumer = CGDataConsumer(data: out as CFMutableData) else { return nil }
         var box = CGRect(origin: .zero, size: pageSize)
-        guard let cg = CGContext(consumer: consumer, mediaBox: &box, nil) else { return Importer.blankDocument() }
+        guard let cg = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
         let appearance = NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
         for container in containers {
             cg.beginPDFPage(nil)
@@ -67,6 +72,6 @@ enum TextPaginator {
             cg.endPDFPage()
         }
         cg.closePDF()
-        return PDFDocument(data: out as Data) ?? Importer.blankDocument()
+        return PDFDocument(data: out as Data)
     }
 }

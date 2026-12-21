@@ -29,7 +29,7 @@ struct ToolDock: View {
 
     private func palette(_ width: CGFloat) -> some View {
         HStack(spacing: 2) {
-            ForEach(Tool.allCases) { tool in
+            ForEach(ws.tools) { tool in
                 Button { withAnimation(.snappy(duration: 0.22)) { ws.tool = tool } } label: {
                     Image(systemName: tool.symbol)
                         .font(.system(size: width < 30 ? 14 : 16, weight: .medium))
@@ -178,11 +178,13 @@ struct ContextBar: View {
                 if ws.hasSelectedAnnotation {
                     bar { Button("Delete", systemImage: "trash", role: .destructive) { ws.canvas?.deleteSelection() } }
                 }
+            case .write:
+                WriteBar(ws: ws)
             case .text:
                 bar {
                     if let s = ws.detectedStyle {
                         Menu {
-                            ForEach(textFamilies(s.font), id: \.self) { fam in
+                            ForEach(Self.textFamilies(s.font), id: \.self) { fam in
                                 Button(fam) { setFont(NSFontManager.shared.convert(ws.fontOverride ?? s.font, toFamily: fam)) }
                             }
                         } label: { Label(shownName(s), systemImage: "textformat") }
@@ -268,7 +270,7 @@ struct ContextBar: View {
     }
 
     /// Detected family first, then common installed families.
-    private func textFamilies(_ font: NSFont) -> [String] {
+    static func textFamilies(_ font: NSFont) -> [String] {
         let common = ["Helvetica Neue", "Helvetica", "Arial", "Times New Roman", "Georgia", "Avenir Next", "Courier New", "Menlo"]
         let installed = Set(NSFontManager.shared.availableFontFamilies)
         let detected = FontMatcher.installedLookalike(font).familyName

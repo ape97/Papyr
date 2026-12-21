@@ -62,7 +62,7 @@ enum SaveService {
             guard let folder = (chooseFolder ?? Self.askFolder)() else { return nil }
             target = copyURL(for: f.sourceURL!, in: folder)
         default:
-            guard let url = (askName ?? Self.askNewFile)() else { return nil }
+            guard let url = askName.map({ $0() }) ?? Self.askNewFile(f.suggestedName) else { return nil }
             target = url
         }
         try f.applyRedactionsNow()   // throws before anything is written if a mark could not be burned in
@@ -79,10 +79,10 @@ enum SaveService {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
-    static func askNewFile() -> URL? {
+    static func askNewFile(_ name: String? = nil) -> URL? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = "Untitled.pdf"
+        panel.nameFieldStringValue = "\(name ?? "Untitled").pdf"
         panel.canCreateDirectories = true
         return panel.runModal() == .OK ? panel.url : nil
     }

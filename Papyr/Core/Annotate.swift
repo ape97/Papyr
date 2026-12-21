@@ -27,6 +27,16 @@ final class ImageStampAnnotation: PDFAnnotation {
     }
 }
 
+extension PDFAnnotation {
+    var isMarkup: Bool { ["Highlight", "Underline", "StrikeOut"].contains(type ?? "") }
+    private static let wrapKey = PDFAnnotationKey(rawValue: "/PapyrWrap")
+    /// A picture placed in a new document: written text flows around it.
+    var wrapsText: Bool {
+        get { value(forAnnotationKey: Self.wrapKey) != nil }
+        set { if newValue { setValue("1", forAnnotationKey: Self.wrapKey) } else { removeValue(forAnnotationKey: Self.wrapKey) } }
+    }
+}
+
 /// Free text drawn with CoreText at an exact baseline and tracking, so a retyped or moved line of page text matches the
 /// original. Still a normal FreeText annotation: movable, resizable, editable; PDFKit stores `draw` as its appearance.
 final class TextLineAnnotation: PDFAnnotation {
@@ -244,6 +254,7 @@ enum Annotate {
             c = copy
         }
         c.shouldDisplay = a.shouldDisplay
+        if a.wrapsText { c.wrapsText = true }
         return c
     }
 

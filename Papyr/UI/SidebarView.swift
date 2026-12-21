@@ -72,7 +72,7 @@ private struct PageRow: View {
     var body: some View {
         let _ = ws.contentRevision
         VStack(spacing: 4) {
-            Image(nsImage: ThumbnailCache.image(for: page, revision: ws.contentRevision))
+            Image(nsImage: ThumbnailCache.image(for: page, revision: ws.contentRevision, text: ws.body))
                 .resizable().scaledToFit()
                 .frame(maxWidth: 130, maxHeight: 170)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -85,15 +85,16 @@ private struct PageRow: View {
     }
 }
 
+@MainActor
 enum ThumbnailCache {
     private static let cache = NSCache<NSString, NSImage>()
-    static func image(for page: PDFPage, revision: Int) -> NSImage {
+    static func image(for page: PDFPage, revision: Int, text: TextBody? = nil) -> NSImage {
         let b = page.bounds(for: .cropBox)
         let key = "\(ObjectIdentifier(page).hashValue)-\(revision)-\(page.rotation)-\(Int(b.width))x\(Int(b.height))" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let size = PageGeometry.displaySize(page)
         let k = 170 / max(size.height, 1)
-        let img = page.thumbnail(of: CGSize(width: max(size.width * k, 20) * 2, height: 340), for: .cropBox)
+        let img = text?.thumbnail(of: page, height: 340) ?? page.thumbnail(of: CGSize(width: max(size.width * k, 20) * 2, height: 340), for: .cropBox)
         cache.setObject(img, forKey: key)
         return img
     }

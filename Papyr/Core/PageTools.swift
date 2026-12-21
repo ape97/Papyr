@@ -49,6 +49,11 @@ enum PageTools {
             index.retarget(moves)
         }
 
+        /// The same plan with other page objects.
+        func mapped(_ page: (PDFPage) -> PDFPage) -> Plan {
+            Plan(order: order.map(page), moves: moves.map { (page($0.from), page($0.to)) }, changed: changed)
+        }
+
         /// The inverse plan for `doc` in its current state (undo).
         func inverse(of doc: PDFDocument) -> Plan {
             Plan(order: PageTools.pages(of: doc), moves: moves.map { ($0.to, $0.from) }, changed: changed)

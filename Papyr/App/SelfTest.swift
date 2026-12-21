@@ -57,7 +57,7 @@ enum SelfTest {
 
     /// Suites that can run alone while developing: `PAPYR_SELFTEST=mouse,region`. The gate always runs everything.
     private static let suites: [(String, @MainActor (@escaping (Bool, String) -> Void) async -> Void)] = [
-        ("import", { SelfTestImport.run($0) }), ("composer", { SelfTestComposer.run($0) }), ("ux", { SelfTestUX.run($0) }),
+        ("import", { SelfTestImport.run($0) }), ("composer", { await SelfTestComposer.run($0) }), ("ux", { SelfTestUX.run($0) }),
         ("security", { SelfTestSecurity.run($0) }), ("text", { SelfTestText.run($0) }), ("meta", { SelfTestMeta.run($0) }),
         ("fixes", { SelfTestFixes.run($0) }), ("mouse", { SelfTestMouse.run($0) }), ("region", { SelfTestRegion.run($0) }),
         ("tools", { SelfTestTools.run($0) }), ("tools2", { SelfTestTools2.run($0) }), ("toolsui", { await SelfTestToolsUI.run($0) }),

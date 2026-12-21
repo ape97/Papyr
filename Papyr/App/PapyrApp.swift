@@ -9,13 +9,13 @@ struct PapyrApp: App {
     var body: some Scene {
         Window("Welcome", id: "welcome") { WelcomeView() }
             .windowResizability(.contentSize)
-        DocumentGroup(newDocument: { PDFFile() }) { config in
+        DocumentGroup(newDocument: { MainActor.assumeIsolated { TextBody.newDocument() } }) { config in
             ContentView(file: config.document, url: config.fileURL).id(ObjectIdentifier(config.document))
         }
         .defaultSize(width: 1120, height: 800)
         .commands {
             CommandMenu("Tools") {
-                ForEach(Tool.allCases) { tool in
+                ForEach(ws?.tools ?? Tool.allCases.filter { $0 != .write }) { tool in
                     Button(tool.title) { ws?.tool = tool }.keyboardShortcut(KeyEquivalent(tool.shortcut), modifiers: [])
                         .disabled(ws == nil)
                 }
@@ -69,8 +69,6 @@ struct PapyrApp: App {
                 Button("Make Papyr the Default PDF App") { Actions.makeDefaultPDFApp(ws) }
             }
         }
-        Window("New Document", id: "composer") { ComposerView() }
-            .defaultSize(width: 760, height: 860)
         Window("PDF Library", id: "library") { LibraryView() }
             .defaultSize(width: 900, height: 640)
         Settings { SettingsView() }

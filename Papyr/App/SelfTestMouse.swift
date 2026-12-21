@@ -11,14 +11,18 @@ enum SelfTestMouse {
 
     /// A canvas in an offscreen window with its own workspace and history.
     @MainActor struct Rig {
-        let window: NSWindow, canvas: CanvasView, ws: Workspace, file: PDFFile, page: PDFPage
+        let window: NSWindow, canvas: CanvasView, ws: Workspace, file: PDFFile, first: PDFPage
+        /// Page 1 (written pages are replaced now and then).
+        var page: PDFPage { file.current(first) }
         var annotations: [PDFAnnotation] { page.annotations }
         var boxes: [PDFAnnotation] { annotations.filter { $0.type == "FreeText" } }
         var covers: [PDFAnnotation] { annotations.filter { $0.contents == Role.cover } }
         var editor: InlineEditor? { canvas.subviews.compactMap { $0 as? InlineEditor }.first }
 
-        init(_ doc: PDFDocument) {
-            file = PDFFile(document: doc)
+        init(_ doc: PDFDocument) { self.init(PDFFile(document: doc)) }
+
+        init(_ file: PDFFile) {
+            self.file = file
             file.history.groupsByEvent = false
             ws = Workspace(file: file)
             canvas = CanvasView()
@@ -33,7 +37,8 @@ enum SelfTestMouse {
             canvas.layoutDocumentView()
             window.layoutIfNeeded()
             canvas.layoutSubtreeIfNeeded()
-            page = file.pdf.page(at: 0)!
+            first = file.pdf.page(at: 0)!
+            if ws.tool == .write { canvas.toolChanged() }
         }
 
         /// One user gesture = one undo group (the app gets that from the run loop).

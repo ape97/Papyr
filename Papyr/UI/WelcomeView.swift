@@ -47,7 +47,7 @@ struct WelcomeView: View {
             GlassEffectContainer(spacing: 16) {
                 HStack(spacing: 16) {
                     tile("Open…", "folder", primary: true) { Self.openPanel(types: PDFFile.readableContentTypes) }
-                    tile("New Document", "square.and.pencil") { openWindow(id: "composer") }
+                    tile("New Document", "square.and.pencil") { NSDocumentController.shared.newDocument(nil) }
                 }
             }
             recents
