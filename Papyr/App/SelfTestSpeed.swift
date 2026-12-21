@@ -63,7 +63,9 @@ enum SelfTestSpeed {
                     let ms = (CACurrentMediaTime() - t0) * 1000
                     worst = max(worst, ms); total += ms
                 }
-                rig.release(at: CGPoint(x: from.x + CGFloat(n) * 3, y: from.y - CGFloat(n) * 2))
+                let end = CGPoint(x: from.x + CGFloat(n) * 3, y: from.y - CGFloat(n) * 2)
+                rig.dragTo(end, flags: .command)                    // exact place, without the alignment guides
+                rig.release(at: end)
             }
             try? await Task.sleep(for: .milliseconds(400))
             let per = (cpu() - c0) / Double(n)

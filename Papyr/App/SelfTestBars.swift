@@ -38,6 +38,7 @@ enum SelfTestBars {
         defer { UserDefaults.standard.set(old, forKey: ToolDock.foldedKey) }
         for (dark, width, written) in [(false, 1120.0, false), (true, 1120, false), (false, 760, false), (false, 1120, true), (true, 1120, true), (false, 760, true), (true, 760, true)] {
             let file = written ? PDFFile() : PDFFile(document: SelfTest.makeSamplePDF())
+            file.isNew = false                                      // never the draft of this Mac's user
             if written { TextBody(file, paper: SizeMatch.defaultPaper, draft: nil).setText(NSAttributedString(string: String(repeating: "Written text under the bars. ", count: 120), attributes: WriteTextView.plain)) }
             let window = NSWindow(contentRect: NSRect(x: -7000, y: -6000, width: width, height: 640), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -59,6 +60,17 @@ enum SelfTestBars {
                 ws.tool = .write; await shot("write")
                 ws.canvas?.placeImage(NSImage(size: NSSize(width: 200, height: 120), flipped: false) { r in NSColor.systemTeal.setFill(); r.fill(); return true })
                 await shot("write picture")
+                if let c = ws.canvas, let s = c.selected {                                      // in the middle of a drag, on a guide
+                    let at = CGPoint(x: s.annotation.bounds.midX, y: s.annotation.bounds.midY)
+                    func event(_ type: NSEvent.EventType, _ dx: CGFloat, _ dy: CGFloat) -> NSEvent {
+                        NSEvent.mouseEvent(with: type, location: c.convert(c.convert(CGPoint(x: at.x + dx, y: at.y + dy), from: s.page), to: nil), modifierFlags: [], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                    }
+                    c.mouseDown(with: event(.leftMouseDown, 0, 0))
+                    c.mouseDragged(with: event(.leftMouseDragged, 2, 60)); c.mouseDragged(with: event(.leftMouseDragged, 2, 120))
+                    await shot("write guide")
+                    c.mouseUp(with: event(.leftMouseUp, 2, 120))
+                }
                 window.orderOut(nil)
                 continue
             }
