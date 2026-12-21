@@ -72,9 +72,9 @@ private struct PageRow: View {
 
     var body: some View {
         let _ = (ws.contentRevision, redrawn)
-        let look = ThumbnailCache.look(of: page)
+        let look = ThumbnailCache.look(of: page, text: ws.writtenText(on: page))
         VStack(spacing: 4) {
-            Image(nsImage: ThumbnailCache.image(for: page))
+            Image(nsImage: ThumbnailCache.image(for: page, text: ws.writtenText(on: page)))
                 .resizable().scaledToFit()
                 .frame(maxWidth: 130, maxHeight: 170)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -85,12 +85,18 @@ private struct PageRow: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 4)
         .task(id: look) {
-            guard !ThumbnailCache.isCurrent(page) else { return }
+            guard !ThumbnailCache.isCurrent(page, text: ws.writtenText(on: page)) else { return }
             try? await Task.sleep(for: .milliseconds(250))      // a picture of a scan is slow: not while things still change
             guard !Task.isCancelled else { return }
-            ThumbnailCache.redraw(page)
+            ThumbnailCache.redraw(page, text: ws.writtenText(on: page))
             redrawn += 1
         }
+    }
+}
+
+extension Workspace {
+    fileprivate func writtenText(on page: PDFPage) -> ThumbnailCache.Written? {
+        body.flatMap { $0.view(for: page) == nil ? nil : .init(body: $0, revision: contentRevision) }
     }
 }
 
@@ -102,9 +108,13 @@ enum ThumbnailCache {
     private static let keys = NSMapTable<PDFPage, NSObject>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
     private static let cache = NSCache<NSObject, Entry>()
 
+    /// The text being written on a page: the page object only gets it later.
+    struct Written { let body: TextBody, revision: Int }
+
     /// Changes whenever something visible on the page does.
-    static func look(of page: PDFPage) -> Int {
+    static func look(of page: PDFPage, text: Written? = nil) -> Int {
         var h = Hasher()
+        h.combine(text?.revision)
         let b = page.bounds(for: .cropBox)
         for v in [b.minX, b.minY, b.width, b.height] { h.combine(v) }
         h.combine(page.rotation)
@@ -121,16 +131,16 @@ enum ThumbnailCache {
         let k = NSObject(); keys.setObject(k, forKey: page); return k
     }
 
-    static func isCurrent(_ page: PDFPage) -> Bool { cache.object(forKey: key(page))?.look == look(of: page) }
+    static func isCurrent(_ page: PDFPage, text: Written? = nil) -> Bool { cache.object(forKey: key(page))?.look == look(of: page, text: text) }
 
-    static func image(for page: PDFPage) -> NSImage { cache.object(forKey: key(page))?.image ?? redraw(page) }
+    static func image(for page: PDFPage, text: Written? = nil) -> NSImage { cache.object(forKey: key(page))?.image ?? redraw(page, text: text) }
 
     @discardableResult
-    static func redraw(_ page: PDFPage) -> NSImage {
+    static func redraw(_ page: PDFPage, text: Written? = nil) -> NSImage {
         let size = PageGeometry.displaySize(page)
         let k = 170 / max(size.height, 1)
-        let img = page.thumbnail(of: CGSize(width: max(size.width * k, 20) * 2, height: 340), for: .cropBox)
-        cache.setObject(Entry(look(of: page), img), forKey: key(page))
+        let img = text?.body.thumbnail(of: page, height: 340) ?? page.thumbnail(of: CGSize(width: max(size.width * k, 20) * 2, height: 340), for: .cropBox)
+        cache.setObject(Entry(look(of: page, text: text), img), forKey: key(page))
         return img
     }
 }

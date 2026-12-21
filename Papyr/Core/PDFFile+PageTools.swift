@@ -12,7 +12,10 @@ extension PDFFile {
         let doc = pdf
         let back = plan.inverse(of: doc)
         touch(back.order + plan.order)
-        perform(name, redo: { plan.apply(to: doc) }, undo: { back.apply(to: doc) }, pages: true)
+        let kept = Set(plan.order.map(ObjectIdentifier.init))
+        perform(name, redo: { [unowned self] in plan.mapped(current).apply(to: doc) },
+                undo: { [unowned self] in back.mapped(current).apply(to: doc) }, pages: true,
+                fixing: back.order.filter { !kept.contains(ObjectIdentifier($0)) })
         return plan.changed
     }
 

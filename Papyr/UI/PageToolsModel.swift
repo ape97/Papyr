@@ -123,7 +123,7 @@ enum SizeMatch {
         return letter.contains(Locale.current.region?.identifier ?? "") ? .letter : .a4
     }
 
-    /// Papers offered for image pages and the composer.
+    /// Papers offered for image pages and new documents.
     static let papers: [PageTools.Paper] = [.a4, .letter, .a5, .legal, .a3]
 
     static func portrait(_ s: CGSize) -> CGSize { CGSize(width: min(s.width, s.height), height: max(s.width, s.height)) }
@@ -183,6 +183,7 @@ enum PageToolRunner {
     /// Computes the plan, then performs it as ONE undo step. Returns the number of pages created. Runs on the main
     /// thread: PDFKit raised exceptions when pages were rebuilt off it (the task then never finished).
     static func run(_ file: PDFFile, name: String, plan make: (PDFDocument) throws -> PageTools.Plan) async throws -> Int {
+        file.onBody { $0.finish() }
         let plan = try await soon { try make(file.pdf) }
         guard plan.changed > 0 else { throw PageTools.Failure.nothingToDo }
         return file.apply(plan, name: name)

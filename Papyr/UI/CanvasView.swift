@@ -107,17 +107,69 @@ final class CanvasView: PDFView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         observeScrolling()
+        writer?.focus()
     }
 
     @objc private func viewportChanged() { commitEditor(); queueSharpen(); updateOverlay() }
 
+    // MARK: Written text
+
+    /// The document's text while it is being written.
+    private var writer: TextBody? { workspace?.tool == .write ? workspace?.body : nil }
+
+    /// Draws the visible page content again (PDFKit has no public way; its page tiles are plain layers).
+    func redrawPages() {
+        func walk(_ l: CALayer) {
+            if NSStringFromClass(type(of: l)).hasSuffix("LayerTile") { l.setNeedsDisplay() }
+            l.sublayers?.forEach(walk)
+        }
+        if let root = documentView?.layer { walk(root) }
+    }
+
+    /// Runs `work` (page objects replaced, pages added or dropped) and stays exactly where the reader was.
+    func keepingView(_ work: () -> Void) {
+        guard let clip = documentView?.enclosingScrollView?.contentView else { return work() }
+        let at = clip.bounds.origin, page = currentPage
+        work()
+        layoutDocumentView()
+        if let page = page.flatMap({ file?.current($0) }), displayMode == .singlePage || displayMode == .twoUp,
+           currentPage !== page, document?.index(for: page) != NSNotFound { go(to: page) }
+        if clip.bounds.origin != at { clip.scroll(to: at); clip.enclosingScrollView?.reflectScrolledClipView(clip) }
+    }
+
+    /// A placed object (or a handle of the selected one) under the pointer; everything else on the page is text.
+    private func placedObject(at v: CGPoint) -> Bool {
+        guard let page = page(for: v, nearest: false) else { return false }
+        let p = convert(v, to: page)
+        if let s = selected, s.page === page, Annotate.isResizable(s.annotation),
+           handles(for: s.annotation.bounds).contains(where: { hypot($0.x - p.x, $0.y - p.y) < 9 / scaleFactor }) { return true }
+        return hit(p, on: page) != nil
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let found = super.hitTest(point)
+        guard let found, editor == nil, !(found is NSScroller), let writer else { return found }
+        let v = superview.map { convert(point, from: $0) } ?? point
+        if placedObject(at: v) { return self }
+        if let page = page(for: v, nearest: false), let text = writer.view(for: page) { return text }
+        return found is WriteTextView ? self : found
+    }
+
+    private func write(at p: CGPoint, on page: PDFPage) {
+        workspace?.tool = .write
+        workspace?.body?.setCaret(at: p, on: page)
+    }
+
     override func layout() {
         super.layout()
+        writer?.place()
         updateOverlay()
     }
 
     /// Annotations changed: PDFKit rebuilds their layers on the visible pages (the page content is not drawn again).
     func refresh() {
+        if let s = selected, let file { selected = (s.annotation, file.current(s.page)) }
+        writer?.place()
         visiblePages.forEach { annotationsChanged(on: $0) }
         fieldBoxes = [:]
         updateOverlay()
@@ -141,6 +193,7 @@ final class CanvasView: PDFView {
         lineSelection = nil
         workspace?.placingDate = false
         if workspace?.tool != .browse { select(nil) }
+        if let writer { writer.begin(on: self) } else { workspace?.body?.end() }
         fieldBoxes = [:]
         updateOverlay()
         window?.invalidateCursorRects(for: self)
@@ -159,13 +212,15 @@ final class CanvasView: PDFView {
 
     /// Redact: text can be marked directly, everything else with a rectangle; the pointer shows which one it will be.
     override func setCursorFor(_ area: PDFAreaOfInterest) {
-        if workspace?.tool == .redact { (area.contains(.textArea) ? NSCursor.iBeam : NSCursor.crosshair).set() } else { super.setCursorFor(area) }
+        if workspace?.tool == .write, let window {
+            (placedObject(at: convert(window.mouseLocationOutsideOfEventStream, from: nil)) ? NSCursor.arrow : NSCursor.iBeam).set()
+        } else if workspace?.tool == .redact { (area.contains(.textArea) ? NSCursor.iBeam : NSCursor.crosshair).set() } else { super.setCursorFor(area) }
     }
 
     // MARK: Selection of annotations
 
     func select(_ item: (PDFAnnotation, PDFPage)?) {
-        selected = item
+        selected = item.map { ($0.0, file?.current($0.1) ?? $0.1) }
         lineSelection = nil
         workspace?.hasSelectedAnnotation = item != nil
         updateOverlay()
@@ -175,13 +230,14 @@ final class CanvasView: PDFView {
         guard let s = selected, let file else { return }
         file.remove(s.annotation, from: s.page)
         select(nil)
+        writer?.focus()
     }
 
     private func hit(_ p: CGPoint, on page: PDFPage) -> PDFAnnotation? {
         let slack = 3 / max(scaleFactor, 0.1)
         if let s = selected, s.page === page, Annotate.isEditable(s.annotation), s.annotation.bounds.insetBy(dx: -slack, dy: -slack).contains(p) { return s.annotation }
         return page.annotations.reversed().first { a in
-            Annotate.isEditable(a) && a.contents != Role.cover && a.bounds.insetBy(dx: -slack, dy: -slack).contains(p) && Annotate.touches(a, p, slack: 2 * slack)
+            Annotate.isEditable(a) && a.contents != Role.cover && !(writer != nil && a.isMarkup) && a.bounds.insetBy(dx: -slack, dy: -slack).contains(p) && Annotate.touches(a, p, slack: 2 * slack)
         }
     }
 
@@ -210,10 +266,11 @@ final class CanvasView: PDFView {
 
         switch ws.tool {
         case .browse:
-            if !beginManipulating(at: p, on: page, onlyMarks: false) {
-                select(nil)
-                super.mouseDown(with: event)
-            }
+            if beginManipulating(at: p, on: page, onlyMarks: false) { break }
+            select(nil)
+            if event.clickCount == 2, ws.body?.hasText(at: p, on: page) == true { write(at: p, on: page) } else { super.mouseDown(with: event) }
+        case .write:
+            if !beginManipulating(at: p, on: page, onlyMarks: false) { select(nil); super.mouseDown(with: event) }
         case .fill:
             select(nil)
             super.mouseDown(with: event)
@@ -291,6 +348,7 @@ final class CanvasView: PDFView {
     /// Shows the original again; the picture stays until PDFKit has drawn it at the new place.
     private func drop(on page: PDFPage) {
         liveRect = nil
+        let page = file?.current(page) ?? page
         if let a = lifted { a.shouldDisplay = true; lifted = nil; annotationsChanged(on: page) }
         settle += 1
         let mine = settle
@@ -494,9 +552,10 @@ final class CanvasView: PDFView {
     // MARK: Placing images and signatures
 
     func place(_ stamp: ImageStampAnnotation, on page: PDFPage, name: String) {
+        if let ws = workspace, ws.tool != .write { ws.tool = ws.tool == .image && ws.imageFromWriting ? .write : .browse }
         file?.add(stamp, to: page, name: name)
-        workspace?.tool = .browse
         select((stamp, page))
+        if writer != nil { window?.makeFirstResponder(self) }
     }
 
     func pickImage(at p: CGPoint? = nil, on page: PDFPage? = nil) {
@@ -513,7 +572,9 @@ final class CanvasView: PDFView {
         let box = target.bounds(for: .cropBox)
         let center = p ?? CGPoint(x: box.midX, y: box.midY)
         let width = min(CGFloat(cg.width), PageGeometry.displaySize(target).width * 0.5)
-        place(Annotate.imageStamp(cg, center: center, width: max(width, 40), on: target), on: target, name: String(localized: "Add Image"))
+        let stamp = Annotate.imageStamp(cg, center: center, width: max(width, 40), on: target)
+        if let body = workspace?.body, body.pages.contains(target) { stamp.wrapsText = true }
+        place(stamp, on: target, name: String(localized: "Add Image"))
     }
 
     @objc func paste(_ sender: Any?) {
@@ -557,7 +618,9 @@ final class CanvasView: PDFView {
             if let l = lineSelection { beginEditing(lineFit: l.fit, page: l.page) }
             else if let s = selected, s.annotation.type == "FreeText" { beginEditing(freeText: s.annotation, on: s.page) }
             else { super.keyDown(with: event) }
-        case 53: lineSelection = nil; select(nil); workspace?.tool = .browse    // escape
+        case 53:                                                         // escape
+            lineSelection = nil
+            if writer != nil, selected != nil { select(nil); writer?.focus() } else { select(nil); workspace?.tool = .browse }
         case let k where arrows[k] != nil:                               // arrows nudge (shift: 10 pt)
             // "up" is up for the reader, also on sideways pages
             let page = lineSelection?.page ?? selected?.page
@@ -589,6 +652,7 @@ final class CanvasView: PDFView {
             return
         }
         select(nil)
+        if ws.body?.hasText(at: p, on: page) == true { return write(at: p, on: page) }
         // 2. a line of page text
         if let whole = page.selectionForLine(at: p), whole.bounds(for: page).insetBy(dx: -2, dy: -2).contains(p) {
             let sel = LineFitter.segment(whole, on: page, near: p)
@@ -683,8 +747,8 @@ final class CanvasView: PDFView {
                                            width: wraps ? r.width - 2 * TextLineAnnotation.pad : nil)
                 box.color = a.color
                 box.userName = a.userName
-                file.perform(String(localized: "Edit Text"), redo: { page.removeAnnotation(a); page.addAnnotation(box) },
-                             undo: { page.removeAnnotation(box); page.addAnnotation(a) })
+                file.perform(String(localized: "Edit Text"), redo: { [unowned file] in let p = file.current(page); p.removeAnnotation(a); p.addAnnotation(box) },
+                             undo: { [unowned file] in let p = file.current(page); p.removeAnnotation(box); p.addAnnotation(a) })
             }
         }
     }
@@ -746,6 +810,7 @@ final class CanvasView: PDFView {
     /// Frame, handles and drag picture at their current places. Cheap: only moves layers.
     func updateOverlay() {
         let k = scaleFactor
+        if displayMode == .singlePage || displayMode == .twoUp { writer?.place() }
         overlay.update {
             // 1. selection frame
             if let s = selected, s.page.document != nil {

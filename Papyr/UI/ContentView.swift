@@ -75,7 +75,7 @@ struct ContentView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             Menu {
-                Button("New Document", systemImage: "square.and.pencil") { openWindow(id: "composer") }
+                Button("New Document", systemImage: "square.and.pencil") { NSDocumentController.shared.newDocument(nil) }
                 Button("Open…", systemImage: "folder") { WelcomeView.openPanel(types: PDFFile.readableContentTypes) }
             } label: { Label("New or Open", systemImage: "plus") }
                 .help("Create or open a document").accessibilityLabel("New or Open")

@@ -10,6 +10,7 @@ struct PDFViewRepresentable: NSViewRepresentable {
         workspace.canvas = v
         v.document = workspace.file.pdf
         v.configure()
+        if workspace.tool == .write { v.toolChanged() }
         NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: v, queue: .main) { [weak workspace, weak v] _ in
             MainActor.assumeIsolated {
                 guard let workspace, let v, let page = v.currentPage else { return }

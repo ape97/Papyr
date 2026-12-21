@@ -90,7 +90,7 @@ enum DemoScenes {
     static func dockButton(_ ws: Workspace, _ tool: Tool) -> CGPoint {
         let c = ws.canvas!
         let r = c.convert(c.bounds, to: nil)
-        let n = CGFloat(Tool.allCases.count), i = CGFloat(Tool.allCases.firstIndex(of: tool)!)
+        let n = CGFloat(ws.tools.count), i = CGFloat(ws.tools.firstIndex(of: tool)!)
         // 38 pt buttons, 2 pt spacing, 5 pt padding
         return CGPoint(x: r.midX - (40 * n + 8) / 2 + 24 + 40 * i, y: c.window!.frame.height - r.minY - 38)
     }
@@ -371,32 +371,36 @@ enum DemoScenes {
         try rec.finish()
     }
 
+    static func newDocument() async throws -> (NSWindow, Workspace) {
+        NSDocumentController.shared.newDocument(nil)
+        let ws = try await wait("new document") { Workspace.registry.allObjects.first { $0.body != nil && $0.canvas?.window != nil } }
+        let w = ws.canvas!.window!
+        place(w)
+        await DemoRecorder.settle(0.6)
+        return (w, ws)
+    }
+
+    /// Writes a short invitation into a new document.
+    static func writeInvitation(_ ws: Workspace, _ rec: DemoRecorder?) async {
+        guard let text = ws.body else { return }
+        text.focus()
+        text.setFont { _ in NSFont(name: "AvenirNext-Bold", size: 26) ?? .boldSystemFont(ofSize: 26) }
+        await type("Acme Picnic\n", into: text.view, rec)
+        text.setFont { _ in NSFont(name: "Georgia", size: 14) ?? .systemFont(ofSize: 14) }
+        await type("Saturday at noon by the lake. Bring a blanket; we bring the anvil-shaped cake.\n", into: text.view, rec)
+    }
+
     static func compose() async throws {
-        let w = try await openWindow("composer", title: "New Document")
+        let (w, ws) = try await newDocument()
         let rec = recorder("compose", w)
-        rec.say("Write: a small rich-text editor that turns into a PDF")
+        rec.say("New Document: write right on the page")
         await rec.hold(0.8)
-        func find(_ v: NSView) -> NSTextView? { if let t = v as? ComposerTextView { return t }; return v.subviews.lazy.compactMap(find).first }
-        guard let tv = w.contentView.flatMap(find) else { throw Timeout(what: "composer text view") }
-        w.makeFirstResponder(tv)
-        tv.typingAttributes[.font] = NSFont(name: "AvenirNext-Bold", size: 26) ?? .boldSystemFont(ofSize: 26)
-        await type("Acme Picnic\n", into: tv, rec)
-        tv.typingAttributes[.font] = NSFont(name: "Georgia", size: 14) ?? .systemFont(ofSize: 14)
-        await type("Saturday at noon by the lake. Bring a blanket; we bring the anvil-shaped cake.\n", into: tv, rec)
+        await writeInvitation(ws, rec)
         await rec.hold(1.0)
-        rec.say("Create PDF opens it as a document")
-        if let item = w.toolbar?.items.last, let v = item.view {
-            let r = v.convert(v.bounds, to: nil)
-            await rec.glide(to: CGPoint(x: r.midX, y: w.frame.height - r.midY), 0.6)
-        } else { await rec.glide(to: CGPoint(x: size.width - 70, y: 26), 0.6) }
-        rec.click(); await rec.frame(0.2)
-        NotificationCenter.default.post(name: .papyrDemoCreatePDF, object: nil)
-        let ws = try await wait("composed pdf") { Workspace.registry.allObjects.first { $0.canvas?.window != nil } }
-        let dw = ws.canvas!.window!
-        place(dw)
-        await DemoRecorder.settle(0.5)
-        rec.window = dw
-        rec.cursor = nil
+        rec.say("Every other tool works on it, too")
+        await rec.glide(to: dockButton(ws, .markup), 0.6)
+        rec.click()
+        ws.tool = .markup
         await rec.record(0.6); await rec.hold(1.8)
         try rec.finish()
     }
@@ -549,15 +553,9 @@ enum DemoScenes {
         await shot(lib, "library")
         lib.close()
 
-        let comp = try await openWindow("composer", title: "New Document")
-        func find(_ v: NSView) -> NSTextView? { if let t = v as? ComposerTextView { return t }; return v.subviews.lazy.compactMap(find).first }
-        if let tv = comp.contentView.flatMap(find) {
-            comp.makeFirstResponder(tv)
-            tv.typingAttributes[.font] = NSFont(name: "AvenirNext-Bold", size: 26) ?? .boldSystemFont(ofSize: 26)
-            await type("Acme Picnic\n", into: tv, nil)
-            tv.typingAttributes[.font] = NSFont(name: "Georgia", size: 14) ?? .systemFont(ofSize: 14)
-            await type("Saturday at noon by the lake. Bring a blanket; we bring the anvil-shaped cake.\n", into: tv, nil)
-        }
+        let (comp, cws) = try await newDocument()
+        await writeInvitation(cws, nil)
+        await DemoRecorder.settle(0.6)
         await shot(comp, "composer")
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(".tmp"))
     }

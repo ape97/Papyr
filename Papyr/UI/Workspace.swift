@@ -2,12 +2,13 @@ import SwiftUI
 import PDFKit
 
 enum Tool: String, CaseIterable, Identifiable {
-    case browse, text, region, markup, draw, shape, sign, fill, image, redact, crop, note
+    case browse, write, text, region, markup, draw, shape, sign, fill, image, redact, crop, note
     var id: String { rawValue }
 
     var title: LocalizedStringKey {
         switch self {
         case .browse: "Select"
+        case .write: "Write"
         case .text: "Text"
         case .region: "Move Area"
         case .markup: "Highlight"
@@ -25,6 +26,7 @@ enum Tool: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .browse: "cursorarrow"
+        case .write: "text.cursor"
         case .text: "textformat"
         case .region: "rectangle.dashed"
         case .markup: "highlighter"
@@ -42,6 +44,7 @@ enum Tool: String, CaseIterable, Identifiable {
     var shortcut: Character {
         switch self {
         case .browse: "v"
+        case .write: "w"
         case .text: "t"
         case .region: "m"
         case .markup: "h"
@@ -86,11 +89,22 @@ final class Workspace {
     var tool: Tool = .browse {
         didSet {
             guard tool != oldValue else { return }
+            if tool == .write, body == nil { tool = .browse; return }
+            if tool == .image { imageFromWriting = oldValue == .write }
             if tool != .sign { oneTimeSignature = nil }
             canvas?.toolChanged()
             if tool == .fill { forms.analyze() }
         }
     }
+    /// Flowing text of a new document; `hasBody` mirrors it for the views.
+    var body: TextBody? { file.body as? TextBody }
+    private(set) var hasBody = false
+    var tools: [Tool] { Tool.allCases.filter { $0 != .write || hasBody } }
+    /// Font and paragraph at the insertion point.
+    var writeStyle = WriteStyle()
+    /// The Image tool was picked while writing: placing the picture leads back.
+    @ObservationIgnored private(set) var imageFromWriting = false
+    @ObservationIgnored private var revise: Task<Void, Never>?
     /// Form fields and own details of the Fill Form tool.
     @ObservationIgnored lazy var forms = FormFill(self)
     var markup: MarkupKind = .highlight
@@ -145,7 +159,7 @@ final class Workspace {
     var showSaveSheet = false
     /// Page tools: the Tools popover, the open tool sheet, a running tool (pauses auto-OCR) and the size chip.
     var showToolGrid = false
-    var pageTool: PageTool?
+    var pageTool: PageTool? { didSet { if pageTool != nil, tool == .write { tool = .browse } } }
     var toolRunning = false
     var sizeHint: SizeMatch.Suggestion?
     var closeAfterSave = false
@@ -161,6 +175,14 @@ final class Workspace {
 
     init(file: PDFFile) {
         self.file = file
+        if let body {
+            hasBody = true
+            tool = .write
+            body.onEdit = { [weak self] in self?.textEdited() }
+            body.onSelect = { [weak self] in self?.refreshWriteStyle() }
+            body.onEscape = { [weak self] in self?.tool = .browse }
+            dirty = file.isDirty
+        }
         // Snapshot hook for scripts/shot.sh: start with a given tool (PAPYR_TOOL=redact).
         if let name = ProcessInfo.processInfo.environment["PAPYR_TOOL"], let t = Tool(rawValue: name) { tool = t }
         let nc = NotificationCenter.default
@@ -245,12 +267,20 @@ final class Workspace {
 
     func pagesChanged() {
         dirty = file.isDirty
+        if hasBody != (body != nil) {
+            hasBody = body != nil
+            if !hasBody {
+                if tool == .write { tool = .browse }
+                if file.suggestedName != nil { show(String(localized: "The text is now part of the pages.")) }
+            }
+        }
         pagesRevision += 1
         canvas?.layoutDocumentView()
         canvas?.refresh()
         refreshRedactionCount()
         refreshUndo()
         refreshForm()
+        refreshMatches()
         autoOCR?.kick()
         if tool == .fill { forms.reset(); forms.analyze() }
         if let hint = sizeHint, !hint.images, !hint.pages.contains(where: { file.pdf.index(for: $0) != NSNotFound }) { sizeHint = nil }
@@ -291,6 +321,25 @@ final class Workspace {
         canvas?.refresh()
         refreshRedactionCount()
         refreshUndo()
+    }
+
+    /// A key was typed: only what must follow at once; thumbnails wait for a pause.
+    private func textEdited() {
+        dirty = file.isDirty
+        refreshUndo()
+        refreshWriteStyle()
+        guard body?.writing == true else { return }
+        revise?.cancel()
+        revise = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { self?.contentRevision += 1 }
+        }
+    }
+
+    private func refreshWriteStyle() {
+        guard let body else { return }
+        let now = WriteStyle(body.view)
+        if now != writeStyle { writeStyle = now }
     }
 
     func refreshRedactionCount() {
@@ -334,12 +383,25 @@ final class Workspace {
 
     // MARK: Search
 
+    /// Pages were rebuilt: found places point at the present ones again.
+    private func refreshMatches() {
+        guard !matches.isEmpty else { return }
+        let at = matchIndex
+        findMatches()
+        matchIndex = min(at, max(matches.count - 1, 0))
+    }
+
+    private func findMatches() {
+        matches = file.pdf.findString(searchText.trimmingCharacters(in: .whitespaces), withOptions: [.caseInsensitive, .diacriticInsensitive])
+        matches.forEach { $0.color = NSColor.systemYellow.withAlphaComponent(0.6) }
+        canvas?.highlightedSelections = matches
+    }
+
     func runSearch() {
         let q = searchText.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { matches = []; canvas?.highlightedSelections = nil; canvas?.clearSelection(); return }
-        matches = file.pdf.findString(q, withOptions: [.caseInsensitive, .diacriticInsensitive])
-        matches.forEach { $0.color = NSColor.systemYellow.withAlphaComponent(0.6) }
-        canvas?.highlightedSelections = matches
+        file.onBody { $0.finish() }
+        findMatches()
         matchIndex = -1
         nextMatch()
     }
@@ -356,6 +418,7 @@ final class Workspace {
 
     func recognizeText() {
         guard busy == nil else { return }
+        if tool == .write { tool = .browse }
         busy = "Recognizing text…"; progress = 0
         Task {
             let pagesToDo = pages
@@ -368,6 +431,7 @@ final class Workspace {
 
     func applyRedactions() {
         guard busy == nil, redactionCount > 0 else { return }
+        if tool == .write { tool = .browse }
         busy = "Redacting…"; progress = 0
         Task {
             let n = await file.applyRedactions { [self] p in progress = p }
@@ -377,6 +441,7 @@ final class Workspace {
     }
 
     func redactSearch(_ text: String) {
+        file.onBody { $0.finish() }
         let items = Redactor.marksForSearch(text, in: file.pdf)
         file.add(items, name: "Mark for Redaction")
         show(items.isEmpty ? "No match found." : "Marked \(plural(items.count, "match", "matches")).")
@@ -387,8 +452,8 @@ final class Workspace {
     func clearMarks() {
         let items = Redactor.pending(in: file.pdf).flatMap { item in item.marks.map { (item.page, $0) } }
         guard !items.isEmpty else { return }
-        file.perform("Clear Marks", redo: { items.forEach { $0.0.removeAnnotation($0.1) } },
-                     undo: { items.forEach { $0.0.addAnnotation($0.1) } })
+        file.perform("Clear Marks", redo: { [unowned file] in items.forEach { file.current($0.0).removeAnnotation($0.1) } },
+                     undo: { [unowned file] in items.forEach { file.current($0.0).addAnnotation($0.1) } })
     }
 }
 
