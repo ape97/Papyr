@@ -121,7 +121,7 @@ final class CanvasView: PDFView {
     /// An object is being moved, resized or drawn right now.
     var isDragging: Bool { drag != nil }
 
-    /// Escape, delete or another tool in the middle of a drag: everything goes back, letting go does nothing any more.
+    /// Escape or another tool in the middle of a drag: everything goes back, letting go does nothing any more.
     private func cancelDrag() {
         guard drag != nil else { return }
         drag = nil
@@ -673,7 +673,7 @@ final class CanvasView: PDFView {
                 // A box from a reopened file: PDFKit would lay new text out in page direction (sideways on turned pages)
                 let turn = LineFitter.rotation(page.rotation), r = oldBounds.applying(turn.inverted())
                 // text that the box had wrapped keeps its width
-                let wraps = old.components(separatedBy: "\n").contains { Annotate.measure($0, font: style.font, width: nil).width > r.width + 2 }
+                let wraps = old.components(separatedBy: "\n").contains { ($0 as NSString).size(withAttributes: [.font: style.font]).width > r.width * 1.05 + 2 }
                 let box = Annotate.textBox(text, topLeft: CGPoint(x: r.minX, y: r.maxY).applying(turn), on: page, font: style.font, color: style.color,
                                            width: wraps ? r.width - 2 * TextLineAnnotation.pad : nil)
                 box.color = a.color

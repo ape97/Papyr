@@ -154,7 +154,7 @@ enum SelfTestMouse {
         r.redo()
         check(r.boxes.count == 1 && r.covers.count == 1 && near(r.boxes[0].bounds, ref, dx: 40, dy: -30), "mouse1: redo reapplies the move")
 
-        // 1b. Escape, delete or another tool in the middle of a drag: nothing has happened, letting go does nothing
+        // 1b. Escape or another tool in the middle of a drag: nothing has happened, letting go does nothing
         for (name, stop) in [("Escape", { (r: Rig) in r.key(53, "\u{1B}") }), ("another tool", { (r: Rig) in r.ws.tool = .markup; r.canvas.toolChanged() })] {
             let c = Rig(doc()); c.ws.tool = .browse
             let box = Annotate.textBox("Free text ✓ 漢字", topLeft: CGPoint(x: 100, y: 400), on: c.page, font: NSFont(name: "Helvetica", size: 20)!, color: .black)
@@ -176,6 +176,31 @@ enum SelfTestMouse {
             }
             let known = ink("done"), both = ink("done 漢字")
             check(known > 20 && both > known + 40, "mouse1c: text with characters outside the font is drawn whole (\(known), \(both))")
+        }
+
+        // 1d. a box from a saved and reopened file: new text stays on one line, no coloured ground, wrapped text keeps its width
+        for wide in [false, true] {
+            let first = doc(), page0 = first.page(at: 0)!, font = NSFont(name: "Helvetica", size: 14)!
+            let old = "Hallo Welt"
+            page0.addAnnotation(Annotate.textBox(old, topLeft: CGPoint(x: 100, y: 400), on: page0, font: font, color: .black))
+            if wide {                                                     // as other apps write it: long text in a narrow box
+                page0.annotations.forEach(page0.removeAnnotation)
+                let a = PDFAnnotation(bounds: CGRect(x: 100, y: 340, width: 120, height: 60), forType: .freeText, withProperties: nil)
+                Annotate.style(a, text: "A long sentence that this box has wrapped", font: font, color: .black); page0.addAnnotation(a)
+            }
+            guard let data = first.dataRepresentation(), let again = PDFDocument(data: data) else { check(false, "mouse1d: reopened"); continue }
+            let c = Rig(again); c.ws.tool = .browse
+            guard let a = c.page.annotations.first(where: { $0.type == "FreeText" }) else { check(false, "mouse1d: box after reopening"); continue }
+            let was = a.bounds, at = CGPoint(x: was.midX, y: was.midY)
+            c.gesture { c.mouse(at: at, clicks: 1) }; c.gesture { c.mouse(at: at, clicks: 2) }
+            guard let e = c.editor else { check(false, "mouse1d: double-click opens the reopened box"); continue }
+            e.insertText((a.contents ?? "") + "!", replacementRange: NSRange(location: 0, length: (e.string as NSString).length))
+            c.gesture { c.canvas.window?.makeFirstResponder(c.canvas) }
+            guard let new = c.page.annotations.first(where: { $0.type == "FreeText" }) else { check(false, "mouse1d: box after the edit"); continue }
+            let rows = (new.contents ?? "").components(separatedBy: "\n").count
+            if wide { check(rows > 1 && new.bounds.width < 130, "mouse1d: wrapped text keeps its width (\(rows) lines, \(new.bounds.width))") }
+            else { check(new.contents == old + "!", "mouse1d: short text stays on one line (\(new.contents ?? "-"))") }
+            check(new !== a && new.color.alphaComponent == 0, "mouse1d: no coloured ground appears (\(new.color.alphaComponent))")
         }
 
         // 4. arrows nudge the selected box (the redone box is not canvas-selected: select by click)

@@ -10,6 +10,7 @@ enum SelfTestRedact {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         mixedSizes(check)
+        tightLines(check, dir)
         for (n, p) in SelfTestGeometry.papers.enumerated() {
             let name = "redact \(p.name)"
             let rig = SelfTestMouse.Rig(SelfTestGeometry.document(p)), page = rig.page
@@ -89,6 +90,40 @@ enum SelfTestRedact {
                 if !boxes.contains(where: { $0.contains(p) }), let c = rep.colorAt(x: x, y: y), c.redComponent < 0.6 { left += 1 }
             } }
             check(!marks.isEmpty && left == 0, "redact \(name): nothing sticks out (\(marks.count) marks, \(left) dark pixels left)")
+        }
+    }
+
+    /// Closely set lines: a word goes, the lines above and below stay readable and searchable.
+    private static func tightLines(_ check: (Bool, String) -> Void, _ dir: URL) {
+        let size = CGSize(width: 595, height: 842), font = NSFont(name: "Helvetica", size: 12)!
+        let words = ["The jumping quality of every typography page", "Garden budgets SECRETNAME judging by gypsy", "Plenty of ordinary people living happily"]
+        for leading: CGFloat in [12.2, 13.2, 14] {
+            let name = "redact lines \(leading) apart"
+            var box = CGRect(origin: .zero, size: size)
+            let data = NSMutableData()
+            let ctx = CGContext(consumer: CGDataConsumer(data: data as CFMutableData)!, mediaBox: &box, nil)!
+            ctx.beginPDFPage(nil)
+            for (i, w) in words.enumerated() {
+                ctx.textPosition = CGPoint(x: 60, y: 600 - CGFloat(i) * leading)
+                CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: w, attributes: [.font: font])), ctx)
+            }
+            ctx.endPDFPage(); ctx.closePDF()
+            let rig = SelfTestMouse.Rig(PDFDocument(data: data as Data)!), page = rig.page
+            let r = ((page.string ?? "") as NSString).range(of: "SECRETNAME")
+            guard r.location != NSNotFound, let sel = page.selection(for: r) else { check(false, "\(name): selection"); continue }
+            rig.ws.tool = .redact
+            rig.canvas.setCurrentSelection(sel, animate: false)
+            rig.gesture { rig.ws.redactSelection() }
+            let mark = Redactor.marks(on: page).first?.bounds ?? .zero
+            let target = dir.appendingPathComponent("tight\(leading).pdf")
+            rig.gesture { _ = try? SaveService.save(rig.file, choice: .copyElsewhere, askName: { target }) }
+            guard let back = PDFDocument(url: target), let out = back.page(at: 0) else { check(false, "\(name): saved"); continue }
+            SelfTestGeometry.save(SelfTestGeometry.image(out), name)
+            let text = back.string ?? ""
+            check(!text.contains("SECRET"), "\(name): the word is gone")
+            check(text.contains("typography") && text.contains("ordinary"), "\(name): the neighbours stay searchable (\(text.replacingOccurrences(of: "\n", with: "|")))")
+            // the letters of the neighbours without their tails: from the baseline up to the small letters' height
+            check(mark.maxY < 600 + 1 && mark.minY > 600 - 2 * leading + 6, "\(name): the mark leaves the neighbours alone (\(mark))")
         }
     }
 
