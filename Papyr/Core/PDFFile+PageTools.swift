@@ -11,7 +11,6 @@ extension PDFFile {
         guard plan.changed > 0 else { return 0 }
         let doc = pdf
         let back = plan.inverse(of: doc)
-        touch(back.order + plan.order)
         let kept = Set(plan.order.map(ObjectIdentifier.init))
         perform(name, redo: { [unowned self] in plan.mapped(current).apply(to: doc) },
                 undo: { [unowned self] in back.mapped(current).apply(to: doc) }, pages: true,

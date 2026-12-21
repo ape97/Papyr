@@ -12,7 +12,17 @@ extension PDFFile {
         let new = try PageTools.makeOutline(tree, for: pdf)
         let old = pdf.outlineRoot
         let doc = pdf
-        perform(String(localized: "Edit Bookmarks"), redo: { doc.outlineRoot = new }, undo: { doc.outlineRoot = old })
+        // Pages may be replaced while an outline is out of the document: it holds on to the pages it named.
+        let a = PageLinks.targets(new), b = PageLinks.targets(old)
+        perform(String(localized: "Edit Bookmarks"), redo: { [unowned self] in follow(new, a); doc.outlineRoot = new },
+                undo: { [unowned self] in follow(old, b); doc.outlineRoot = old })
+    }
+
+    /// Points an outline that was out of the document at the pages standing there now (`held`: its pages, kept alive).
+    private func follow(_ root: PDFOutline?, _ held: [PDFPage]) {
+        withExtendedLifetime(held) {
+            PageLinks.retarget(outline: root) { p in let now = current(p); return now === p ? nil : now }
+        }
     }
 
     /// Heading lines that could become bookmarks (nothing applied).

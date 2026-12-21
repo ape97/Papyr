@@ -45,8 +45,15 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .onChange(of: ws.selectedPages) { _, new in
-            if new.count == 1, let p = ws.pages.first(where: { new.contains(ObjectIdentifier($0)) }) { ws.goTo(p) }
+            defer { ws.swappedSelection = nil }
+            if new.count == 1, new.first != ws.swappedSelection, let p = ws.pages.first(where: { new.contains(ObjectIdentifier($0)) }) { ws.goTo(p) }
         }
+    }
+
+    /// The page may have been replaced while the menu was open.
+    private func place(of page: PDFPage) -> Int {
+        let i = ws.file.pdf.index(for: ws.file.current(page))
+        return i == NSNotFound ? ws.currentPage : i
     }
 
     @ViewBuilder private func menu(for page: PDFPage) -> some View {
@@ -54,8 +61,8 @@ struct SidebarView: View {
         Button("Rotate Left", systemImage: "rotate.left") { ws.file.rotate(targets, by: -90) }
         Button("Rotate Right", systemImage: "rotate.right") { ws.file.rotate(targets, by: 90) }
         Divider()
-        Button("Insert Blank Page After", systemImage: "doc.badge.plus") { ws.file.insertBlank(after: ws.file.pdf.index(for: page)) }
-        Button("Insert Pages from File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: ws.file.pdf.index(for: page)) }
+        Button("Insert Blank Page After", systemImage: "doc.badge.plus") { ws.file.insertBlank(after: place(of: page)) }
+        Button("Insert Pages from File…", systemImage: "doc.on.doc") { Actions.insertFile(ws, after: place(of: page)) }
         Button("Duplicate", systemImage: "plus.square.on.square") { ws.file.duplicate(targets) }
         Button("Extract to New PDF…", systemImage: "square.and.arrow.up") { Actions.extract(ws, pages: targets) }
         Button("Document Info…", systemImage: "info.circle") { ws.showMetadataSheet = true }

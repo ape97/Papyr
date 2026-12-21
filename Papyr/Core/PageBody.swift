@@ -39,7 +39,7 @@ final class VeiledPage: PDFPage {
     }
 }
 
-/// Where a written page stands. Its page object is replaced whenever the text changes; undo steps keep whichever object
+/// Where a page stands whose object gets replaced (written text, background recognition); undo steps keep whichever object
 /// they saw and find the present one here.
 final class PageSpot {
     var page: PDFPage
@@ -76,16 +76,21 @@ extension PDFFile {
         return try work()
     }
 
+    /// `new` stands for `old` from now on, with the very same annotation objects.
+    func takeOver(_ old: PDFPage, _ new: PDFPage) {
+        settle([new])
+        for a in old.annotations { old.removeAnnotation(a); new.addAnnotation(a) }
+        let spot = spots.object(forKey: old) ?? PageSpot(new)
+        spot.page = new
+        spots.setObject(spot, forKey: old); spots.setObject(spot, forKey: new)
+    }
+
     /// Puts rebuilt pages of the text in place: no undo step, same annotation objects, links and outline follow.
     func renew(_ swaps: [(old: PDFPage, new: PDFPage)]) {
         guard !swaps.isEmpty else { return }
         let links = PageLinks.Index(pdf)
-        touch(swaps.map(\.new))
         for (old, new) in swaps {
-            for a in old.annotations { old.removeAnnotation(a); new.addAnnotation(a) }
-            let spot = spots.object(forKey: old) ?? PageSpot(new)
-            spot.page = new
-            spots.setObject(spot, forKey: old); spots.setObject(spot, forKey: new)
+            takeOver(old, new)
             let i = pdf.index(for: old)
             guard i != NSNotFound, i < pdf.pageCount else { continue }
             pdf.insert(new, at: i + 1)            // first in, then out: a document never runs empty

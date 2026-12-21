@@ -330,11 +330,14 @@ enum FormDetector {
         var size: CGFloat = 0                                // of the heading whose foreign section is open, 0: none
         for t in text.sorted(by: { $0.rect.midY > $1.rect.midY }) {
             let words = ContactLabel.words(t.text)
+            let big = t.rect.height > body * 1.15, long = words.count > 6
             // a longer one only when it looks like a heading ("Angaben zum Kind, für das Kindergeld beantragt wird")
-            guard !words.isEmpty, words.count <= 6 || words.count <= 15 && (t.rect.height > body * 1.15 || ContactLabel.opensSection([words[0]])) else { continue }
+            guard !words.isEmpty, !long || words.count <= 15 && (big || ContactLabel.opensSection([words[0]])) else { continue }
             let other = ContactLabel.namesOther(words)
-            // only a heading of the same rank that clearly starts something new closes the section
-            guard other || size > 0 && t.rect.height >= size * 0.85 && (t.rect.height > body * 1.15 || ContactLabel.opensSection(words)) else { continue }
+            // only a heading of the same rank that clearly starts something new closes the section, no plain sentence
+            // ("Ihre Angaben sind freiwillig.")
+            let sentence = !big && (long || t.text.hasSuffix("."))
+            guard other || size > 0 && !sentence && t.rect.height >= size * 0.85 && (big || ContactLabel.opensSection(words)) else { continue }
             let label = clean(t.text)
             if fields.contains(where: { $0.rect.insetBy(dx: -4, dy: -3).intersects(t.rect) || $0.label == label && abs($0.rect.midY - t.rect.midY) < 45 }) { continue }
             headings.append((t.rect.minY, other))

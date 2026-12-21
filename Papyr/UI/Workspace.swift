@@ -142,6 +142,8 @@ final class Workspace {
     var pagesRevision = 0
     var contentRevision = 0
     var selectedPages: Set<ObjectIdentifier> = []
+    /// Selected page whose object was just replaced: the selection changes, the view must not jump to it.
+    @ObservationIgnored var swappedSelection: ObjectIdentifier?
     var hasSelectedAnnotation = false
     var redactionCount = 0
 
@@ -228,6 +230,11 @@ final class Workspace {
     private func swapPageKeepingView(_ old: PDFPage, _ new: PDFPage) -> Bool {
         let before = canvas?.currentDestination
         guard file.replaceSilently(old, with: new) else { return false }
+        if selectedPages.contains(ObjectIdentifier(old)) {
+            swappedSelection = ObjectIdentifier(new)
+            selectedPages = selectedPages.subtracting([ObjectIdentifier(old)]).union([ObjectIdentifier(new)])
+        }
+        if let i = sizeHint?.pages.firstIndex(where: { $0 === old }) { sizeHint?.pages[i] = new }
         canvas?.layoutDocumentView()
         if let before, let page = before.page {
             let target = PDFDestination(page: page === old ? new : page, at: before.point)

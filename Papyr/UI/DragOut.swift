@@ -28,6 +28,9 @@ enum DragOut {
 
     /// PDF of `pages` (document order) built like Extract: marks burned in, scrubbed, in its own temp folder.
     static func fileForPages(file: PDFFile, pages: [PDFPage], root: URL = DragOut.root) throws -> URL {
+        // Pages may have been replaced (background recognition) or removed since the drag began.
+        let pages = pages.map(file.current).filter { file.pdf.index(for: $0) != NSNotFound }
+        guard !pages.isEmpty else { throw CocoaError(.fileNoSuchFile) }
         let ordered = pages.sorted { file.pdf.index(for: $0) < file.pdf.index(for: $1) }
         let numbers = ordered.map { file.pdf.index(for: $0) + 1 }
         let data = try file.exportData(pages: ordered)

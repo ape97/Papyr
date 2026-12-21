@@ -230,24 +230,26 @@ final class PDFFile: ReferenceFileDocument {
         undoManager?.setActionName(name)
     }
 
-    /// Pages that undo/redo steps refer to. Background OCR never swaps these, so history never points at a dead page.
-    private var touched = Set<ObjectIdentifier>()
-    func touch(_ pages: [PDFPage]) { pages.forEach { touched.insert(ObjectIdentifier($0)) } }
-    func isTouched(_ page: PDFPage) -> Bool { touched.contains(ObjectIdentifier(page)) }
+    /// Pages background recognition leaves alone: rebuilt ones (a redacted page keeps the text it was given, nothing
+    /// is read into it again) and those of the text being written.
+    private var settled = Set<ObjectIdentifier>()
+    func settle(_ pages: [PDFPage]) { pages.forEach { settled.insert(ObjectIdentifier($0)) } }
+    func isSettled(_ page: PDFPage) -> Bool { settled.contains(ObjectIdentifier(page)) }
 
     /// Swaps in a rebuilt page without undo step, change count or dirty state (automatic OCR). The text layer reaches
-    /// the file with the next real save. Returns false when the page is gone, was edited, or the document is busy.
+    /// the file with the next real save. Undo steps find the new page by `current`. Returns false when the page is gone,
+    /// settled, or the document is locked.
     @discardableResult
     func replaceSilently(_ old: PDFPage, with new: PDFPage) -> Bool {
         let i = pdf.index(for: old)
-        guard i != NSNotFound, !isTouched(old), !pdf.isLocked else { return false }
+        guard i != NSNotFound, !isSettled(old), !pdf.isLocked else { return false }
         // Outline entries and links still name the old page object; move them to the new one. Indexed before the
         // swap (PDFKit resolves targets lazily and loses them once the page is gone).
         let index: PageLinks.Index
         if let c = linkIndex, c.change == changeCount, c.doc === pdf { index = c.index } else { index = PageLinks.Index(pdf) }
         pdf.removePage(at: i)
         pdf.insert(new, at: i)
-        touch([new])
+        takeOver(old, new)
         index.add(linksOn: new)
         index.retarget([(old, new)])
         linkIndex = (changeCount, pdf, index)
@@ -269,27 +271,23 @@ final class PDFFile: ReferenceFileDocument {
     // MARK: Annotations
 
     func add(_ annotation: PDFAnnotation, to page: PDFPage, name: String = "Add") {
-        touch([page])
         perform(name, redo: { [unowned self] in current(page).addAnnotation(annotation) },
                 undo: { [unowned self] in current(page).removeAnnotation(annotation) })
     }
 
     func add(_ items: [(PDFPage, PDFAnnotation)], name: String) {
         guard !items.isEmpty else { return }
-        touch(items.map(\.0))
         perform(name, redo: { [unowned self] in items.forEach { current($0.0).addAnnotation($0.1) } },
                 undo: { [unowned self] in items.forEach { current($0.0).removeAnnotation($0.1) } })
     }
 
     func remove(_ annotation: PDFAnnotation, from page: PDFPage) {
-        touch([page])
         perform("Delete", redo: { [unowned self] in current(page).removeAnnotation(annotation) },
                 undo: { [unowned self] in current(page).addAnnotation(annotation) })
     }
 
     func move(_ annotation: PDFAnnotation, from old: CGRect, to new: CGRect, name: String = "Move") {
         guard old != new else { return }
-        if let page = annotation.page { touch([page]) }
         perform(name, redo: { annotation.bounds = new }, undo: { annotation.bounds = old })
     }
 
@@ -299,7 +297,6 @@ final class PDFFile: ReferenceFileDocument {
 
     func rotate(_ pages: [PDFPage], by degrees: Int) {
         let pages = finished(pages)
-        touch(pages)
         func turn(_ pages: [PDFPage], _ by: Int) { pages.forEach { $0.rotation = (($0.rotation + by) % 360 + 360) % 360 } }
         perform("Rotate", redo: { [unowned self] in turn(pages.map(current), degrees) },
                 undo: { [unowned self] in turn(pages.map(current), -degrees) }, pages: true, fixing: pages)
@@ -308,7 +305,6 @@ final class PDFFile: ReferenceFileDocument {
     func delete(_ pages: [PDFPage]) {
         guard !pages.isEmpty, pages.count < pdf.pageCount else { return }
         let pages = finished(pages)
-        touch(pages)
         let doc = pdf
         let positions = pages.map { (doc.index(for: $0), $0) }.sorted { $0.0 < $1.0 }
         perform("Delete Pages", redo: { [unowned self] in positions.reversed().forEach { doc.removePage(at: doc.index(for: current($0.1))) } },
@@ -321,7 +317,6 @@ final class PDFFile: ReferenceFileDocument {
         let doc = pdf, pages = finished(pages)
         let moving = pages.map { (doc.index(for: $0), $0) }.sorted { $0.0 < $1.0 }
         guard !moving.isEmpty else { return }
-        touch(pages)
         let shift = moving.filter { $0.0 < destination }.count
         let target = min(max(destination - shift, 0), doc.pageCount - moving.count)
         let originals = moving
@@ -338,9 +333,8 @@ final class PDFFile: ReferenceFileDocument {
     func insert(_ pages: [PDFPage], at index: Int, name: String = "Insert Pages") {
         let doc = pdf
         let i = min(max(index, 0), doc.pageCount)
-        touch(pages)
-        perform(name, redo: { pages.enumerated().forEach { doc.insert($1, at: min(i + $0, doc.pageCount)) } },
-                undo: { pages.forEach { doc.removePage(at: doc.index(for: $0)) } }, pages: true)
+        perform(name, redo: { [unowned self] in pages.enumerated().forEach { doc.insert(current($1), at: min(i + $0, doc.pageCount)) } },
+                undo: { [unowned self] in pages.forEach { doc.removePage(at: doc.index(for: current($0))) } }, pages: true)
         if name == "Insert Pages" { NotificationCenter.default.post(name: .papyrPagesInserted, object: self, userInfo: ["pages": pages]) }
     }
 
@@ -383,7 +377,6 @@ final class PDFFile: ReferenceFileDocument {
             return new.width > 10 && new.height > 10 ? (p, old, new) : nil
         }
         guard !changes.isEmpty else { return }
-        touch(changes.map(\.0))
         perform("Crop", redo: { [unowned self] in changes.forEach { current($0.0).setBounds($0.2, for: .cropBox) } },
                 undo: { [unowned self] in changes.forEach { current($0.0).setBounds($0.1, for: .cropBox) } }, pages: true, fixing: changes.map(\.0))
     }
@@ -398,7 +391,7 @@ final class PDFFile: ReferenceFileDocument {
         let olds = finished(all.map(\.old))
         let pairs = zip(olds, all).map { (old: $0, new: $1.new) }.filter { doc.index(for: $0.old) != NSNotFound }
         guard !pairs.isEmpty else { return 0 }
-        touch(pairs.flatMap { [$0.old, $0.new] })
+        settle(pairs.map(\.new))
         func swap(_ items: [(from: PDFPage, to: PDFPage)]) {
             // Outline entries and links name page objects: move them along (redo and undo alike). Indexed before the
             // swap: PDFKit resolves a target lazily and loses it once its page is gone.

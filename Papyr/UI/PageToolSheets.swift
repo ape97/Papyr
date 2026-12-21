@@ -575,7 +575,7 @@ struct RemoveBlankSheet: View {
 
     private func tile(_ item: (page: PDFPage, image: NSImage)) -> some View {
         let id = ObjectIdentifier(item.page)
-        let number = ws.file.pdf.index(for: item.page) + 1
+        let at = ws.file.pdf.index(for: ws.file.current(item.page)), number = at == NSNotFound ? 0 : at + 1
         return Toggle(isOn: Binding(get: { !keep.contains(id) }, set: { if $0 { keep.remove(id) } else { keep.insert(id) } })) {
             VStack(spacing: 4) {
                 Image(nsImage: item.image).resizable().aspectRatio(contentMode: .fit).frame(height: 110)

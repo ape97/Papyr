@@ -42,18 +42,116 @@ enum SelfTestOCR {
         let saved = file.pdf.dataRepresentation().flatMap { PDFDocument(data: $0) }
         check(saved?.page(at: 1)?.string?.localizedCaseInsensitiveContains("Quarterly") == true, "ocr: text layer is written on save")
 
-        // pages with text and pages the user touched are left alone
+        // pages with text are left alone, edited ones are recognized
         let mixed = PDFDocument()
         mixed.insert(SelfTest.makeSamplePDF().page(at: 0)!, at: 0)
         mixed.insert(scanPage(lines(0), seed: 9)!, at: 1)
         mixed.insert(scanPage(lines(1), seed: 10)!, at: 2)
         let mf = PDFFile(document: mixed)
-        let textPage = mixed.page(at: 0)!, touchedPage = mixed.page(at: 2)!
-        mf.add(Annotate.redactionMark(CGRect(x: 10, y: 10, width: 40, height: 20)), to: touchedPage)
+        let textPage = mixed.page(at: 0)!, edited = mixed.page(at: 2)!
+        let mark = Annotate.redactionMark(CGRect(x: 10, y: 10, width: 40, height: 20))
+        mf.history.groupsByEvent = false
+        func step(_ act: () -> Void) { mf.history.beginUndoGrouping(); act(); mf.history.endUndoGrouping() }
+        step { mf.add(mark, to: edited) }
+        step { mf.move(mark, from: mark.bounds, to: mark.bounds.offsetBy(dx: 100, dy: 0)) }
+        step { mf.rotate([edited], by: 90) }
+        let full = edited.bounds(for: .cropBox), cut = full.insetBy(dx: 20, dy: 20)
+        step { mf.crop([edited], to: cut) }
+        step { mf.insert([scanPage(lines(2), seed: 11)!], at: 3) }
         let ma = AutoOCR(file: mf)
         await ma.drain()
-        check(mixed.page(at: 0) === textPage && ma.recognizedPages == 1 && !OCR.hasText(mixed.page(at: 2)!) && OCR.hasText(mixed.page(at: 1)!),
-              "ocr: pages with text and edited pages are skipped (recognized \(ma.recognizedPages))")
+        let seen = mixed.page(at: 2)!
+        check(mixed.page(at: 0) === textPage && ma.recognizedPages == 3 && (1..<4).allSatisfy { OCR.hasText(mixed.page(at: $0)!) },
+              "ocr: pages with text are skipped, edited and inserted ones recognized (\(ma.recognizedPages))")
+        check(seen !== edited && seen.rotation == 90 && seen.bounds(for: .cropBox) == cut && seen.annotations.count == 1 && seen.annotations.first === mark,
+              "ocr: a recognized page keeps turn, crop and the very same objects")
+        // undo and redo act on the page that now stands there
+        mf.history.undo(); check(mixed.pageCount == 3, "ocr: undo takes the inserted page out")
+        mf.history.redo(); check(mixed.pageCount == 4 && OCR.hasText(mixed.page(at: 3)!), "ocr: redo brings it back with its text")
+        mf.history.undo(); mf.history.undo()
+        // the scan is light gray up to its edges: nothing of the part that was cropped away is missing
+        let edge = SelfTestGeometry.image(seen), corner = NSBitmapImageRep(cgImage: edge).colorAt(x: 4, y: 4)?.usingColorSpace(.sRGB)?.redComponent ?? 1
+        check(seen.bounds(for: .cropBox) == full && corner < 0.99, "ocr: undo widens the crop again (\(seen.bounds(for: .cropBox)), \(corner))")
+        mf.history.undo(); check(seen.rotation == 0, "ocr: undo turns the page back")
+        mf.history.undo(); check(mark.bounds.minX < 20 && mark.page === seen, "ocr: undo moves the object back")
+        mf.history.undo(); check(seen.annotations.isEmpty && mixed.page(at: 2) === seen && OCR.hasText(seen), "ocr: undo removes the object, the text stays")
+        mf.history.redo(); check(seen.annotations.first === mark, "ocr: redo puts it on the page in the document")
+
+        // a redacted page gets no second reading
+        let rf = PDFFile(document: PDFDocument())
+        rf.pdf.insert(scanPage(lines(0), seed: 12)!, at: 0)
+        rf.add(Annotate.redactionMark(CGRect(x: 0, y: 0, width: 595, height: 842)), to: rf.pdf.page(at: 0)!)
+        _ = try? rf.applyRedactionsNow(dpi: 72)
+        let ra = AutoOCR(file: rf)
+        await ra.drain()
+        check(ra.startOrder.isEmpty && rf.isSettled(rf.pdf.page(at: 0)!), "ocr: a redacted page is not read again")
+
+        // asked again while a pass runs, before it begins, and right after a cancel
+        let kdoc = PDFDocument(); kdoc.insert(scanPage(lines(0), seed: 13)!, at: 0)
+        let kf = PDFFile(document: kdoc), ka = AutoOCR(file: kf)
+        var added = false
+        ka.onProgress = { p in
+            guard p != nil, !added else { return }
+            added = true
+            kf.insert([scanPage(lines(1), seed: 14)!], at: 1); ka.kick()
+        }
+        ka.kick(); ka.kick(); ka.cancel()
+        try? await Task.sleep(for: .milliseconds(50))
+        check(ka.startOrder.isEmpty, "ocr: cancel stops a pass that has not begun")
+        ka.kick(); ka.cancel(); ka.kick()
+        for _ in 0..<100 where ka.recognizedPages < 2 { try? await Task.sleep(for: .milliseconds(100)) }
+        check(ka.recognizedPages == 2, "ocr: a page added during a pass is read as well (\(ka.recognizedPages))")
+
+        // cancelled while pages are being read: the next pass reads them, the count ends
+        let cdoc = PDFDocument(); for i in 0..<2 { cdoc.insert(scanPage(lines(i), seed: UInt64(16 + i))!, at: i) }
+        let cf = PDFFile(document: cdoc), ca = AutoOCR(file: cf)
+        var cut1 = false, last: (Int, Int)? = (0, 0)
+        ca.onProgress = { p in
+            last = p
+            if p != nil, !cut1 { cut1 = true; Task { ca.cancel(); ca.kick() } }
+        }
+        ca.kick()
+        for _ in 0..<100 where ca.recognizedPages < 2 || last != nil { try? await Task.sleep(for: .milliseconds(100)) }
+        check(cut1 && ca.recognizedPages == 2 && last == nil && ca.startOrder.count > 2, "ocr: pages of a cancelled pass are read by the next (\(ca.recognizedPages), \(ca.startOrder))")
+
+        // deleted while being read, brought back by undo
+        let ddoc = PDFDocument(); for i in 0..<2 { ddoc.insert(scanPage(lines(i), seed: UInt64(18 + i))!, at: i) }
+        let df = PDFFile(document: ddoc), da = AutoOCR(file: df)
+        var gone = false
+        da.onProgress = { if $0 != nil, !gone { gone = true; df.delete([ddoc.page(at: 0)!]) } }
+        await da.drain()
+        df.history.undo()
+        await da.drain()
+        check(ddoc.pageCount == 2 && (0..<2).allSatisfy { OCR.hasText(ddoc.page(at: $0)!) }, "ocr: a page deleted meanwhile is read once it is back")
+
+        // bookmarks edited before the swap: undo and redo name the pages now in the document
+        let bdoc = PDFDocument(); for i in 0..<2 { bdoc.insert(scanPage(lines(i), seed: UInt64(40 + i))!, at: i) }
+        let bf = PDFFile(document: bdoc)
+        bf.history.groupsByEvent = false
+        typealias Entry = PageTools.OutlineEntry
+        for t in ["One", "Two"] {
+            bf.history.beginUndoGrouping()
+            try? bf.applyOutline([Entry(title: t, page: 1)])
+            bf.history.endUndoGrouping()
+        }
+        await AutoOCR(file: bf).drain()
+        func entry(_ t: String) -> Bool { bdoc.outlineRoot?.child(at: 0)?.label == t && bdoc.outlineRoot?.child(at: 0)?.destination?.page === bdoc.page(at: 1) }
+        check(OCR.hasText(bdoc.page(at: 1)!) && entry("Two"), "ocr: bookmarks follow the swap")
+        bf.history.undo(); check(entry("One"), "ocr: undone bookmarks name the present pages")
+        bf.history.redo(); check(entry("Two"), "ocr: redone bookmarks too")
+
+        // an open editor holds the swap back until it is closed
+        let edoc = PDFDocument(); edoc.insert(scanPage(lines(0), seed: 15)!, at: 0)
+        let ef = PDFFile(document: edoc), ea = AutoOCR(file: ef), typing = edoc.page(at: 0)!
+        var open = false
+        ea.onProgress = { if $0 != nil { open = true } }
+        ea.isEditing = { _ in open }
+        await ea.drain()
+        check(edoc.page(at: 0) === typing, "ocr: no swap under an open editor")
+        ea.onProgress = { _ in }; open = false
+        await ea.drain()
+        check(OCR.hasText(edoc.page(at: 0)!), "ocr: read once the editor is closed")
+        check(PDFView().responds(to: NSSelectorFromString("setDocumentAnalysisEnabled:")), "ocr: the system's own reading can still be switched off")
 
         // switched off: nothing happens
         UserDefaults.standard.set(false, forKey: AutoOCR.defaultsKey)
@@ -76,8 +174,16 @@ enum SelfTestOCR {
         view.frame = CGRect(x: 0, y: 0, width: 700, height: 800)
         view.layoutDocumentView()
         if let p = wdoc.page(at: 2) { view.go(to: p); ws.currentPage = 2 }
+        let dragged = wdoc.page(at: 1)!
+        ws.selectedPages = [ObjectIdentifier(dragged), ObjectIdentifier(wdoc.page(at: 3)!)]
+        ws.sizeHint = SizeMatch.Suggestion(pages: [wdoc.page(at: 3)!], target: .paper(.a4), label: "A4", images: false)
         ws.startAutoOCR()
         await ws.autoOCR?.drain()
+        check(wdoc.page(at: 1) !== dragged && ws.selectedIndices == [1, 3], "ocr: the page selection survives the swap (\(ws.selectedIndices))")
+        check(ws.sizeHint.map { SizeMatch.options($0, in: wdoc).pages } == [3], "ocr: the size offer still knows its page")
+        let out = try? DragOut.fileForPages(file: wf, pages: [dragged])
+        check(out.flatMap { PDFDocument(url: $0) }?.pageCount == 1, "ocr: a page replaced during a drag still comes out")
+        if let out { try? FileManager.default.removeItem(at: out.deletingLastPathComponent()) }
         check(ws.autoOCR?.recognizedPages == 4 && ws.ocrProgress == nil && !ws.dirty && !wf.isDirty, "ocr: workspace pass finishes, chip cleared, not dirty")
         check(view.currentPage.map { wf.pdf.index(for: $0) } == 2, "ocr: reader stays on the same page after swaps")
         ws.stopAutoOCR()
