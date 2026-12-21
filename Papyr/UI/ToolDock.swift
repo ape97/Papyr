@@ -1,35 +1,162 @@
 import SwiftUI
 import PDFKit
 
-/// Floating glass tool palette plus the contextual options for the active tool.
+/// Floating glass tool palette plus the contextual options for the active tool. Folds into a small bubble in the corner.
 struct ToolDock: View {
     @Bindable var ws: Workspace
+    @AppStorage(ToolDock.foldedKey) private var folded = false
+    @Namespace private var glass
+
+    static let foldedKey = "ToolsFolded"
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: folded ? .trailing : .center, spacing: 10) {
             ContextBar(ws: ws)
             GlassEffectContainer(spacing: 6) {
-                HStack(spacing: 2) {
-                    ForEach(Tool.allCases) { tool in
-                        Button { withAnimation(.snappy(duration: 0.22)) { ws.tool = tool } } label: {
-                            Image(systemName: tool.symbol)
-                                .font(.system(size: 16, weight: .medium))
-                                .frame(width: 38, height: 34)
-                                .foregroundStyle(ws.tool == tool ? Color.white : Color.primary)
-                                .background {
-                                    if ws.tool == tool { RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.gradient) }
-                                }
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(Text(tool.title))
-                        .accessibilityLabel(Text(tool.title))
-                    }
+                if folded { bubble } else {
+                    // smaller buttons before anything runs out of a narrow window
+                    ViewThatFits(in: .horizontal) { palette(38); palette(33); palette(28) }
+                        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                        .glassEffectID("tools", in: glass)
                 }
-                .padding(5)
-                .glassEffect(.regular, in: .rect(cornerRadius: 18))
             }
         }
+        .frame(maxWidth: .infinity, alignment: folded ? .trailing : .center)
+        .padding(.horizontal, 16)
+        // a tool chosen by menu or shortcut needs its options
+        .onChange(of: ws.tool) { _, tool in if tool != .browse, folded { fold(false) } }
+    }
+
+    private func palette(_ width: CGFloat) -> some View {
+        HStack(spacing: 2) {
+            ForEach(Tool.allCases) { tool in
+                Button { withAnimation(.snappy(duration: 0.22)) { ws.tool = tool } } label: {
+                    Image(systemName: tool.symbol)
+                        .font(.system(size: width < 30 ? 14 : 16, weight: .medium))
+                        .frame(width: width, height: 34)
+                        .foregroundStyle(ws.tool == tool ? Color.white : Color.primary)
+                        .background {
+                            if ws.tool == tool { RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.gradient) }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(Text(tool.title))
+                .accessibilityLabel(Text(tool.title))
+            }
+            Divider().frame(height: 20).padding(.horizontal, 3)
+            Button { fold(true) } label: {
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 22, height: 34).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("Hide Tools").accessibilityLabel("Hide Tools")
+        }
+        .padding(5)
+    }
+
+    private var bubble: some View {
+        Button { fold(false) } label: {
+            Image(systemName: "pencil.and.outline").font(.system(size: 18, weight: .medium))
+                .frame(width: 46, height: 46).contentShape(Circle())
+        }
+        .buttonStyle(.plain).help("Show Tools").accessibilityLabel("Show Tools")
+        .glassEffect(.regular.interactive(), in: .circle)
+        .glassEffectID("tools", in: glass)
+    }
+
+    private func fold(_ on: Bool) {
+        withAnimation(.snappy(duration: 0.3)) {
+            if on { ws.tool = .browse }                 // folded = reading
+            folded = on
+        }
+    }
+}
+
+/// Keeps the palette above the system Dock when that slides in over the window.
+struct DockClearance: NSViewRepresentable {
+    @Binding var space: CGFloat
+    static let normal: CGFloat = 26
+
+    /// Room needed below the palette for a window ending `gap` points above the screen's bottom edge.
+    static func space(gap: CGFloat, dockHeight: CGFloat?) -> CGFloat {
+        guard let dockHeight else { return normal }
+        return max(normal, min(dockHeight, 130) + 10 - max(gap, 0))
+    }
+
+    /// Height of a Dock that hides itself at the bottom; nil when it cannot cover the window.
+    static var hidingDockHeight: CGFloat? {
+        guard let d = UserDefaults(suiteName: "com.apple.dock"), d.bool(forKey: "autohide"),
+              (d.string(forKey: "orientation") ?? "bottom") == "bottom" else { return nil }
+        let tile = d.double(forKey: "tilesize")
+        return (tile > 0 ? tile : 64) + 18
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ v: Probe, context: Context) { v.changed = { if space != $0 { space = $0 } } }
+
+    final class Probe: NSView {
+        var changed: (CGFloat) -> Void = { _ in }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard let window else { return }
+            for n in [NSWindow.didMoveNotification, NSWindow.didEndLiveResizeNotification, NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didChangeScreenNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(measure), name: n, object: window)
+            }
+            DispatchQueue.main.async { [weak self] in self?.measure() }
+        }
+        @objc private func measure() {
+            guard let window, let screen = window.screen else { return }
+            let new = DockClearance.space(gap: window.frame.minY - screen.frame.minY, dockHeight: DockClearance.hidingDockHeight)
+            DispatchQueue.main.async { [changed] in changed(new) }
+        }
+    }
+}
+
+/// A row that breaks into centred lines instead of running out of its bar.
+struct WrapRow: Layout {
+    var spacing: CGFloat = 12
+    var lineSpacing: CGFloat = 8
+
+    private struct Line { var items: [(Int, CGSize)] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func lines(_ limit: CGFloat, _ subviews: Subviews) -> [Line] {
+        var out = [Line()]
+        for (i, v) in subviews.enumerated() {
+            var size = v.sizeThatFits(.unspecified)
+            if size.width > limit { size = v.sizeThatFits(ProposedViewSize(width: limit, height: nil)) }
+            guard size.width > 0 else { continue }
+            if !out[out.count - 1].items.isEmpty, out[out.count - 1].width + spacing + size.width > limit + 0.5 { out.append(Line()) }
+            let n = out.count - 1
+            out[n].width += (out[n].items.isEmpty ? 0 : spacing) + size.width
+            out[n].height = max(out[n].height, size.height)
+            out[n].items.append((i, size))
+        }
+        return out
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let l = lines(proposal.width ?? .infinity, subviews)
+        return CGSize(width: l.map(\.width).max() ?? 0, height: l.map(\.height).reduce(0, +) + CGFloat(max(l.count - 1, 0)) * lineSpacing)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for l in lines(max(bounds.width, 1), subviews) {
+            var x = bounds.midX - l.width / 2
+            for (i, size) in l.items {
+                subviews[i].place(at: CGPoint(x: x, y: y + (l.height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += l.height + lineSpacing
+        }
+    }
+}
+
+extension View {
+    /// The glass bar above the palette.
+    func contextGlass() -> some View {
+        padding(.horizontal, 16).padding(.vertical, 9).glassEffect(.regular, in: .rect(cornerRadius: 20))
     }
 }
 
@@ -87,7 +214,7 @@ struct ContextBar: View {
             case .markup:
                 bar {
                     Picker("", selection: $ws.markup) { ForEach(MarkupKind.allCases, id: \.self) { Text($0.title).tag($0) } }
-                        .pickerStyle(.segmented).frame(width: 230).labelsHidden()
+                        .pickerStyle(.segmented).fixedSize().labelsHidden()
                     swatches
                 }
             case .draw:
@@ -99,7 +226,7 @@ struct ContextBar: View {
                         Image(systemName: "circle").accessibilityLabel("Ellipse").tag(Shape.ellipse)
                         Image(systemName: "line.diagonal").accessibilityLabel("Line").tag(Shape.line)
                         Image(systemName: "arrow.up.right").accessibilityLabel("Arrow").tag(Shape.arrow)
-                    }.pickerStyle(.segmented).frame(width: 150).labelsHidden()
+                    }.pickerStyle(.segmented).fixedSize().labelsHidden()
                     swatches; Slider(value: $ws.lineWidth, in: 1...12).frame(width: 80)
                     Toggle(isOn: $ws.shapeFill) { Image(systemName: "paintbucket") }.toggleStyle(.button).controlSize(.small)
                         .help("Fill the shape").accessibilityLabel("Fill")
@@ -147,9 +274,7 @@ struct ContextBar: View {
     }
 
     private func bar<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        HStack(spacing: 12) { content() }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .glassEffect(.regular, in: .capsule)
+        WrapRow { content() }.contextGlass()
     }
 
     private var swatches: some View {
@@ -171,7 +296,7 @@ struct ContextBar: View {
     }
 
     private var signatures: some View {
-        HStack(spacing: 10) {
+        Group {
             ForEach(SignatureStore.shared.items) { item in
                 if let img = SignatureStore.shared.image(for: item) {
                     Image(decorative: img, scale: 3)
@@ -197,20 +322,18 @@ private struct RedactBar: View {
     @State private var term = ""
 
     var body: some View {
-        HStack(spacing: 10) {
+        WrapRow(spacing: 10) {
             TextField("Find text to redact", text: $term).textFieldStyle(.roundedBorder).frame(width: 140)
                 .onSubmit { ws.redactSearch(term) }
-            Button("Mark Selection") { ws.redactSelection() }
             if ws.redactionCount > 0 {
                 Button("Clear Marks") { ws.clearMarks() }
                 Button("Apply \(plural(ws.redactionCount, "Redaction"))…", systemImage: "checkmark.shield") { ws.showAreYouSure = true }
                     .buttonStyle(.borderedProminent).tint(.red)
             } else {
-                Text("Drag over content to redact.").font(.callout).foregroundStyle(.secondary)
+                Text("Drag over text or draw a box · Option always draws a box").font(.callout).foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .glassEffect(.regular, in: .capsule)
+        .contextGlass()
         .confirmationDialog("Redact Permanently?", isPresented: $ws.showAreYouSure) {
             Button("Redact Permanently", role: .destructive) { ws.applyRedactions() }
         } message: {

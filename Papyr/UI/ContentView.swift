@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var sidebar = NavigationSplitViewVisibility.all
     @State private var passwordTry = ""
     @State private var unlockFailed = false
+    @State private var clearance = DockClearance.normal
     @Environment(\.openWindow) private var openWindow
 
     init(file: PDFFile, url: URL?) {
@@ -32,7 +33,7 @@ struct ContentView: View {
                 VStack(spacing: 10) {
                     if let hint = ws.sizeHint { SizeChip(ws: ws, hint: hint).transition(.move(edge: .bottom).combined(with: .opacity)) }
                     ToolDock(ws: ws)
-                }.padding(.bottom, 16)
+                }.padding(.bottom, clearance).background(DockClearance(space: $clearance).frame(width: 0, height: 0))
                 PageChip(ws: ws).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(16)
                 if ws.hasForm && ws.tool == .browse { FormHint().frame(maxHeight: .infinity, alignment: .top).padding(.top, 12) }
                 if !ws.matches.isEmpty { matchBar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12) }
