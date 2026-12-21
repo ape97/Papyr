@@ -40,7 +40,7 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
     private var overflow = false, queued = false, finishing = false
     private let draft: ComposerDraft?
     private var draftTask: Task<Void, Never>?
-    private var quitting: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
 
     /// A new document in write mode, with the text of a draft that was never saved.
     static func start(in file: PDFFile, folder: URL = ComposerDraft.standard) {
@@ -64,13 +64,23 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
         file.settle([sheets[0].page])
         file.body = self
         file.onSaved = { draft?.clear() }
-        quitting = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+        let nc = NotificationCenter.default
+        observers = [nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.saveDraft() }
+        }]
+        // Once the text is plain page content nobody asks for `edited()`, but the draft must learn of marks and redactions.
+        for name in [Notification.Name.papyrPagesChanged, .papyrContentChanged] {
+            observers.append(nc.addObserver(forName: name, object: file, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.file?.body !== self else { return }
+                    self.scheduleDraft()
+                }
+            })
         }
     }
 
     deinit {
-        if let quitting { NotificationCenter.default.removeObserver(quitting) }
+        observers.forEach(NotificationCenter.default.removeObserver)
         draft?.release()
     }
 
@@ -418,6 +428,8 @@ final class TextBody: NSObject, PageBody, @preconcurrency NSLayoutManagerDelegat
     // MARK: Draft
 
     private func restore(_ text: NSAttributedString, objects: PDFDocument?) {
+        // Placed objects and marks belong to the paper they were placed on, not to today's default.
+        if let size = objects?.page(at: 0)?.bounds(for: .mediaBox).size, let was = PageTools.Paper.match(size)?.paper, was != paper { resize(was) }
         storage.setAttributedString(text)
         file?.draftObjects = objects
         var marks: [(Int, PDFAnnotation)] = []

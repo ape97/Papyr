@@ -463,18 +463,29 @@ enum SelfTestComposer {
         let draft = ComposerDraft.claim(in: folder)
         let (r, body) = rig("Zebulon Quist owes nothing.\nSecond line stays.", draft: draft)
         check(r.file.suggestedName?.contains("Zebulon") == true, "redact: a written text names its file")
+        let paper: PageTools.Paper = WriteStyle.paper == .letter ? .a4 : .letter
+        r.gesture { body.setPaper(paper) }
+        body.saveDraft()
         r.ws.tool = .redact
         r.gesture { r.ws.redactSearch("Zebulon Quist") }
         check(r.ws.redactionCount == 1 && r.file.body == nil && !r.ws.tools.contains(.write), "redact: a mark fixes the text")
         r.ws.tool = .write
         check(r.ws.tool == .browse && !body.writing, "redact: no writing while it is marked")
         check(r.file.suggestedName == nil, "redact: marked words are no file name")
-        body.saveDraft()
+        try? await Task.sleep(for: .seconds(1.3))
         check(draft.load()?.string.contains("Zebulon") == true && draft.loadObjects()?.page(at: 0)?.annotations.contains(where: Annotate.isRedactionMark) == true, "redact: the draft keeps the mark with the text")
-        draft.release()
+        let copy = folder.appendingPathComponent("copy")
+        try? FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        for f in [draft.file, draft.objects] { try? FileManager.default.copyItem(at: f, to: copy.appendingPathComponent(f.lastPathComponent)) }
         let again = PDFFile()
-        TextBody.start(in: again, folder: folder)
+        TextBody.start(in: again, folder: copy)
+        let size = again.pdf.page(at: 0)?.bounds(for: .mediaBox).size ?? .zero
+        check(abs(size.width - paper.size.width) < 1 && abs(size.height - paper.size.height) < 1, "redact: a restored draft keeps its paper")
         check(again.body == nil && Redactor.pending(in: again.pdf).first?.marks.count == 1 && again.pdf.string?.contains("Zebulon") == true, "redact: a restored draft is fixed under its mark")
+        r.gesture { _ = try? r.file.applyRedactionsNow() }
+        try? await Task.sleep(for: .seconds(1.3))
+        check(r.file.isDirty && r.ws.redactionCount == 0 && !FileManager.default.fileExists(atPath: draft.file.path), "redact: applied but not saved, no draft holds the words")
+        r.undo()
         r.undo()
         check(r.file.body === body && r.ws.redactionCount == 0, "redact: undo takes mark and fixing back")
         r.ws.tool = .write
