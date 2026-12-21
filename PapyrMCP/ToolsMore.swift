@@ -50,7 +50,7 @@ enum SignatureTools {
         }
         guard let img = store.image(for: item) else { throw ToolError("The image of signature '\(item.label)' is missing.") }
         let page = src.doc.page(at: try a.page(count: src.doc.pageCount))!
-        let stamp = try Placement.stamp(img, a, defaultWidth: 160)
+        let stamp = try Placement.stamp(img, a, on: page, defaultWidth: 160)
         page.addAnnotation(stamp)
         var r = try Files.write(src, a)
         r["signature"] = item.label
