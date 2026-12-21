@@ -33,6 +33,7 @@ targets:
         NSHumanReadableCopyright: © 2026 ape97
         NSSupportsAutomaticTermination: false
         CFBundleLocalizations: [en]
+        NSContactsUsageDescription: Papyr reads your own contact card, only when you ask, to fill forms with your details.
         NSAppleEventsUsageDescription: Papyr asks Pages, Numbers or Keynote to convert their documents to PDF when you open them.
         CFBundleDocumentTypes:
           - CFBundleTypeName: PDF Document

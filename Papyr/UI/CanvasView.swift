@@ -150,6 +150,7 @@ final class CanvasView: PDFView {
 
     override func mouseDown(with event: NSEvent) {
         let viewPoint = convert(event.locationInWindow, from: nil)
+        if let ws = workspace, ws.tool == .fill, ws.forms.mouseDown(event, in: self) { return }
         // Form fields work with every tool: PDFKit handles the click and keeps the keyboard focus in the field.
         if let page = page(for: viewPoint, nearest: false), page.annotation(at: convert(viewPoint, to: page))?.type == "Widget" {
             commitEditor()
@@ -169,6 +170,9 @@ final class CanvasView: PDFView {
                 select(nil)
                 super.mouseDown(with: event)
             }
+        case .fill:
+            select(nil)
+            super.mouseDown(with: event)
         case .markup:
             super.mouseDown(with: event)       // PDFKit tracks the text selection; it returns on mouse up
             applyMarkup()
@@ -567,7 +571,7 @@ final class CanvasView: PDFView {
         }
     }
 
-    private func startEditor(_ ed: InlineEditor, rect pageRect: CGRect, page: PDFPage, commit: @escaping (String?) -> Void) {
+    func startEditor(_ ed: InlineEditor, rect pageRect: CGRect, page: PDFPage, commit: @escaping (String?) -> Void) {
         commitEditor()
         let viewRect = convert(pageRect, from: page)
         ed.configure(frame: viewRect, scale: scaleFactor)
@@ -587,6 +591,7 @@ final class CanvasView: PDFView {
 
     override func draw(_ page: PDFPage, to context: CGContext) {
         super.draw(page, to: context)
+        if let ws = workspace, ws.tool == .fill { ws.forms.draw(page, in: context, scale: scaleFactor) }
         let k = 1 / max(scaleFactor, 0.01)
         context.saveGState()
         if let s = selected, s.page === page {

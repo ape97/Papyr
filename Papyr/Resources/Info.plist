@@ -128,6 +128,8 @@
 	<string>public.app-category.productivity</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Papyr asks Pages, Numbers or Keynote to convert their documents to PDF when you open them.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Papyr reads your own contact card, only when you ask, to fill forms with your details.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 ape97</string>
 	<key>NSSupportsAutomaticTermination</key>

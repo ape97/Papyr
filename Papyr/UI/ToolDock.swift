@@ -109,6 +109,8 @@ struct ContextBar: View {
                 }
             case .sign:
                 bar { signatures }
+            case .fill:
+                FillBar(ws: ws)
             case .image:
                 bar {
                     Button("Choose Image…", systemImage: "photo.badge.plus") { ws.canvas?.pickImage() }
