@@ -374,6 +374,7 @@ enum Files {
                 : .init(printing: doc.allowsPrinting, copying: doc.allowsCopying, modifying: false, annotating: doc.allowsCommenting)
             protection = (used, perms)   // outputs keep the password the file was opened with (AES-256)
         }
+        CheckboxRepair.prepare(doc)
         return Source(url: u, doc: Importer.unrestricted(doc) ?? doc, bytes: data.count, wasEncrypted: encrypted, protection: protection)
     }
 
@@ -442,7 +443,7 @@ enum Files {
         if scrub, let plain = try? serialize(doc, protection: nil), hasXMP(plain) {
             // PDFKit carries the catalog's XMP packet over; a fresh document with the same pages has none.
             let fresh = PDFDocument()
-            for i in 0..<doc.pageCount { if let p = doc.page(at: i)?.copy() as? PDFPage { fresh.insert(p, at: fresh.pageCount) } }
+            for i in 0..<doc.pageCount { if let p = doc.page(at: i).flatMap(CheckboxRepair.copy) { fresh.insert(p, at: fresh.pageCount) } }
             doc = fresh
         }
         var data = try serialize(doc, protection: protection)

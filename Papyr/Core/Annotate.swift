@@ -257,6 +257,7 @@ enum Annotate {
             guard let copy = a.copy() as? PDFAnnotation else { return nil }
             c = copy
         }
+        CheckboxRepair.carry(a, to: c)
         c.shouldDisplay = a.shouldDisplay
         if a.wrapsText { c.wrapsText = true }
         return c

@@ -5,12 +5,17 @@ import PDFKit
 /// changed targets never reach the bytes. `data(_:)` serializes the document and, when the written outline differs
 /// from the one in memory, appends the in-memory outline as an incremental update (new outline objects + catalog),
 /// then lets PDFKit rewrite the result once so the file has one clean cross-reference table again (a loaded
-/// outline is passed through unchanged).
+/// outline is passed through unchanged). Check boxes and radio buttons are repaired on the way (CheckboxRepair).
 enum OutlineWriter {
     /// Bytes of `doc` with its current outline. Same as `dataRepresentation(options:)` when nothing is lost.
     static func data(_ doc: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:]) -> Data? {
-        guard var data = options.isEmpty ? doc.dataRepresentation() : doc.dataRepresentation(options: options) else { return nil }
+        CheckboxRepair.remember(doc)
+        let toggles = CheckboxRepair.snapshot(doc)
+        let first = options.isEmpty ? doc.dataRepresentation() : doc.dataRepresentation(options: options)
+        CheckboxRepair.restore(toggles)
+        guard var data = first else { return nil }
         if options.isEmpty { data = keepingAttributes(of: doc, in: data) }
+        data = CheckboxRepair.data(data, in: doc, toggles)
         let want = signature(doc)
         guard let written = PDFDocument(data: data), !written.isLocked, signature(written) != want else { return data }
         guard let patched = append(doc, to: data), let back = PDFDocument(data: patched) else { return data }

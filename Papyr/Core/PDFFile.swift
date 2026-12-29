@@ -76,6 +76,7 @@ final class PDFFile: ReferenceFileDocument {
     required init(configuration: ReadConfiguration) throws {
         pdf = try Importer.document(from: configuration.file, type: configuration.contentType)
         if !configuration.contentType.conforms(to: .pdf) { convertedFrom = configuration.contentType }
+        CheckboxRepair.prepare(pdf)
         wasEncrypted = pdf.isEncrypted
         if wasEncrypted, let open = Importer.unrestricted(pdf) { pdf = open; wasEncrypted = false; restrictionsLifted = true }
         undoManager = history
@@ -85,12 +86,22 @@ final class PDFFile: ReferenceFileDocument {
     /// an unrestricted copy of the pages. The user password and the permissions are kept for re-encrypting on save.
     func liftRestrictionsAfterUnlock() {
         originalPermissions = Self.permissions(of: pdf)
+        CheckboxRepair.prepare(pdf)
         if let open = Importer.unrestricted(pdf) { pdf = open }
     }
 
     init(document: PDFDocument) {
+        CheckboxRepair.prepare(document)
         pdf = document; wasEncrypted = document.isEncrypted
         if wasEncrypted, let open = Importer.unrestricted(document) { pdf = open; wasEncrypted = false; restrictionsLifted = true }
+        undoManager = history
+    }
+
+    /// For `copied()`: the boxes of copied pages bring what was loaded for them; `prepare` would take the values of the
+    /// loaded file for theirs and undo changes.
+    private init(copy: PDFDocument) {
+        CheckboxRepair.remember(copy)
+        pdf = copy; wasEncrypted = false
         undoManager = history
     }
 
@@ -147,7 +158,7 @@ final class PDFFile: ReferenceFileDocument {
             doc = PDFDocument()
             var map = [ObjectIdentifier: PDFPage]()
             for p in pages.sorted(by: { pdf.index(for: $0) < pdf.index(for: $1) }) {
-                guard let c = p.copy() as? PDFPage else { throw ExportError.unreadable }
+                guard let c = CheckboxRepair.copy(p) else { throw ExportError.unreadable }
                 map[ObjectIdentifier(p)] = c
                 doc.insert(c, at: doc.pageCount)
             }
@@ -160,7 +171,7 @@ final class PDFFile: ReferenceFileDocument {
             guard let data = OutlineWriter.data(pdf), let d = PDFDocument(data: data) else { throw ExportError.unreadable }
             doc = d
         }
-        let f = PDFFile(document: doc)
+        let f = PDFFile(copy: doc)
         f.sourceURL = sourceURL
         f.wasEncrypted = wasEncrypted
         f.unlockPassword = unlockPassword
@@ -352,7 +363,7 @@ final class PDFFile: ReferenceFileDocument {
 
     func duplicate(_ pages: [PDFPage]) {
         let pages = finished(pages)
-        let copies = pages.compactMap { $0.copy() as? PDFPage }
+        let copies = pages.compactMap(CheckboxRepair.copy)
         guard let last = pages.map({ pdf.index(for: $0) }).max() else { return }
         insert(copies, at: last + 1, name: "Duplicate Pages")
     }
@@ -364,7 +375,7 @@ final class PDFFile: ReferenceFileDocument {
         if other.isLocked {
             guard let password, other.unlock(withPassword: password) else { throw LockedFile(name: url.lastPathComponent, triedPassword: password != nil) }
         }
-        let pages = (0..<other.pageCount).compactMap { other.page(at: $0)?.copy() as? PDFPage }
+        let pages = (0..<other.pageCount).compactMap { other.page(at: $0).flatMap(CheckboxRepair.copy) }
         guard !pages.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
         insert(pages, at: index + 1, name: "Insert Pages")
     }
@@ -372,7 +383,7 @@ final class PDFFile: ReferenceFileDocument {
     func extract(_ pages: [PDFPage]) -> PDFDocument {
         let out = PDFDocument(), pages = finished(pages)
         for p in pages.sorted(by: { pdf.index(for: $0) < pdf.index(for: $1) }) {
-            if let c = p.copy() as? PDFPage { out.insert(c, at: out.pageCount) }
+            if let c = CheckboxRepair.copy(p) { out.insert(c, at: out.pageCount) }
         }
         return out
     }

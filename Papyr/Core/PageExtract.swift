@@ -125,7 +125,7 @@ extension PageTools {
     /// Approximate file size of one page on its own (shared fonts are counted for every page, so sums overestimate).
     static func pageBytes(_ doc: PDFDocument, _ i: Int) -> Int {
         autoreleasepool {
-            guard let c = doc.page(at: i)?.copy() as? PDFPage else { return 0 }
+            guard let c = doc.page(at: i).flatMap(CheckboxRepair.copy) else { return 0 }
             let one = PDFDocument()
             one.insert(c, at: 0)
             return one.dataRepresentation()?.count ?? 0
@@ -194,7 +194,7 @@ extension PageTools {
             let out = PDFDocument()
             var map = [ObjectIdentifier: PDFPage]()
             for i in part.pages {
-                guard let p = doc.page(at: i), let c = p.copy() as? PDFPage else { continue }
+                guard let p = doc.page(at: i), let c = CheckboxRepair.copy(p) else { continue }
                 map[ObjectIdentifier(p)] = c
                 out.insert(c, at: out.pageCount)
             }

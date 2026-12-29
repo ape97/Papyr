@@ -31,7 +31,9 @@ struct SignatureSheet: View {
                                 ForEach(SignatureStore.scriptFonts, id: \.self) { f in
                                     Text(typed.isEmpty ? "Your Name" : typed).font(.custom(f, size: 34)).foregroundStyle(Color(nsColor: SignatureStore.ink))
                                         .frame(maxWidth: .infinity, minHeight: 50)
-                                        .background(RoundedRectangle(cornerRadius: 10).fill(fontName == f ? Color.accentColor.opacity(0.2) : Color.clear))
+                                        .background(RoundedRectangle(cornerRadius: 10).fill(.white))   // paper: the ink stays visible in dark mode
+                                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(fontName == f ? Color.accentColor : Color.gray.opacity(0.25),
+                                                                                                lineWidth: fontName == f ? 2 : 1))
                                         .onTapGesture { fontName = f }
                                 }
                             }
@@ -41,7 +43,8 @@ struct SignatureSheet: View {
                     PhoneSignatureView(image: $phone)
                 default:
                     VStack(spacing: 10) {
-                        if let photo { Image(decorative: photo, scale: 1).resizable().scaledToFit().frame(height: 90) }
+                        if let photo { Image(decorative: photo, scale: 1).resizable().scaledToFit().frame(height: 90)
+                            .padding(6).background(RoundedRectangle(cornerRadius: 10).fill(.white)) }
                         HStack {
                             Button("Choose Photo or Scan…", systemImage: "photo") { choosePhoto() }
                             ContinuityImportButton { photo = SignatureStore.image(photo: $0) }.fixedSize()

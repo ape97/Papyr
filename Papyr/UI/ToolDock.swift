@@ -320,7 +320,9 @@ struct ContextBar: View {
                     Image(decorative: img, scale: 3)
                         .resizable().scaledToFit().frame(height: 28).frame(maxWidth: 110)
                         .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(ws.selectedSignature == item ? Color.accentColor.opacity(0.25) : .clear))
+                        .background(RoundedRectangle(cornerRadius: 8).fill(.white))   // paper: the ink stays visible in dark mode
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ws.selectedSignature == item ? Color.accentColor : Color.primary.opacity(0.12),
+                                                                          lineWidth: ws.selectedSignature == item ? 2 : 1))
                         .onTapGesture { ws.selectedSignature = item }
                         .accessibilityLabel(item.label).accessibilityAddTraits(.isButton)
                         .contextMenu { Button("Remove", role: .destructive) { SignatureStore.shared.remove(item); if ws.selectedSignature == item { ws.selectedSignature = nil } } }

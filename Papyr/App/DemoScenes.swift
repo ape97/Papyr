@@ -8,7 +8,7 @@ enum DemoScenes {
     static let size = CGSize(width: Double(Demo.env["PAPYR_DEMO_WIDTH"] ?? "") ?? 1160, height: 680)
     struct Timeout: Error { let what: String }
 
-    static let all = ["open-scroll", "edit-text", "move-area", "auto-ocr", "pages", "sign", "redact-save", "library", "compose", "protect", "tools"]
+    static let all = ["open-scroll", "edit-text", "move-area", "auto-ocr", "pages", "sign", "redact-save", "library", "compose", "protect", "tools", "annotate", "forms", "crop"]
 
     static func run(_ name: String) async throws {
         _ = try await wait("welcome window") { welcome }
@@ -26,6 +26,9 @@ enum DemoScenes {
         case "compose": try await compose()
         case "protect": try await protect()
         case "tools": try await toolsScene()
+        case "annotate": try await annotate()
+        case "forms": try await forms()
+        case "crop": try await crop()
         default: throw Timeout(what: "unknown scene \(name)")
         }
         print("demo: done \(name)")
@@ -95,10 +98,10 @@ enum DemoScenes {
         return CGPoint(x: r.midX - (40 * n + 8) / 2 + 24 + 40 * i, y: c.window!.frame.height - r.minY - 38)
     }
 
-    static func mouse(_ ws: Workspace, _ type: NSEvent.EventType, page: Int, _ p: CGPoint, clicks: Int = 1) {
+    static func mouse(_ ws: Workspace, _ type: NSEvent.EventType, page: Int, _ p: CGPoint, clicks: Int = 1, flags: NSEvent.ModifierFlags = []) {
         let c = ws.canvas!, pg = ws.file.pdf.page(at: page)!
         let loc = c.convert(c.convert(p, from: pg), to: nil)
-        guard let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        guard let e = NSEvent.mouseEvent(with: type, location: loc, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                          windowNumber: c.window!.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1) else { return }
         switch type {
         case .leftMouseDown: c.mouseDown(with: e)
@@ -115,9 +118,9 @@ enum DemoScenes {
     }
 
     /// Drags on the page from a to b while recording.
-    static func drag(_ ws: Workspace, _ rec: DemoRecorder?, page: Int, from a: CGPoint, to b: CGPoint, _ seconds: Double = 0.8) async {
+    static func drag(_ ws: Workspace, _ rec: DemoRecorder?, page: Int, from a: CGPoint, to b: CGPoint, _ seconds: Double = 0.8, flags: NSEvent.ModifierFlags = []) async {
         await rec?.glide(to: point(ws, page: page, a), 0.5)
-        mouse(ws, .leftMouseDown, page: page, a)
+        mouse(ws, .leftMouseDown, page: page, a, flags: flags)
         rec?.click()
         await rec?.glide(to: point(ws, page: page, b), seconds) { t in
             mouse(ws, .leftMouseDragged, page: page, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
@@ -250,7 +253,7 @@ enum DemoScenes {
     static func autoOCR() async throws {
         let (w, ws) = try await openDoc("scan")
         let rec = recorder("auto-ocr", w)
-        rec.say("A scan without text: Papyr recognizes it in the background")
+        rec.say("A scan without text: Papyr recognises it in the background")
         await rec.record(3.0)
         _ = try? await wait("ocr", 60) { ws.ocrProgress == nil && ws.file.pdf.page(at: 0)?.string?.isEmpty == false ? true : nil }
         await rec.hold(0.8)
@@ -282,19 +285,24 @@ enum DemoScenes {
             await rec.glide(to: CGPoint(x: b.x, y: b.y - 40), 0.9)
         }
         f.move([f.pdf.page(at: 2)!], to: 0)
+        await DemoRecorder.settle(0.8)            // PDFView redraws its tiles one by one, here and after every step below
         await rec.record(0.5); await rec.hold(1.0)
         rec.say("Rotate, delete or insert pages – every step can be undone")
         let p0 = f.pdf.page(at: 0)!
         ws.selectedPages = [ObjectIdentifier(p0)]
         if let a = sidebarRow(w, 0) { await rec.glide(to: a, 0.5); rec.click() }
         f.rotate([p0], by: 90)
+        await DemoRecorder.settle(0.8)
         await rec.record(0.4); await rec.hold(1.0)
         f.rotate([p0], by: -90)
+        await DemoRecorder.settle(0.8)
         await rec.record(0.3)
         if let a = sidebarRow(w, 1) { await rec.glide(to: a, 0.5); rec.click() }
         f.delete([f.pdf.page(at: 1)!])
+        await DemoRecorder.settle(0.8)
         await rec.record(0.4); await rec.hold(1.0)
         f.insertBlank(after: 0)
+        await DemoRecorder.settle(0.8)
         if let a = sidebarRow(w, 1) { await rec.glide(to: a, 0.5) }
         await rec.record(0.4); await rec.hold(1.4)
         try rec.finish()
@@ -336,7 +344,8 @@ enum DemoScenes {
         let target = CGRect(x: 455, y: 394, width: 78, height: 20)
         let off = CGVector(dx: -40, dy: 34)
         await drag(ws, rec, page: 0, from: CGPoint(x: target.minX + off.dx, y: target.maxY + off.dy),
-                   to: CGPoint(x: target.maxX + off.dx, y: target.minY + off.dy), 0.8)
+                   to: CGPoint(x: target.maxX + off.dx, y: target.minY + off.dy), 0.8,
+                   flags: .option)   // a box: over text PDFKit would track the drag itself and wait for real mouse events
         rec.say("Marks can still be moved before saving")
         await drag(ws, rec, page: 0, from: CGPoint(x: target.midX + off.dx, y: target.midY + off.dy), to: CGPoint(x: target.midX, y: target.midY), 0.8)
         await rec.hold(0.8)
@@ -471,6 +480,130 @@ enum DemoScenes {
         if let row = sidebarRow(w, 1) { await rec.glide(to: row, 0.6); rec.click() }
         ws.goTo(ws.file.pdf.page(at: 1)!)
         await rec.record(0.5); await rec.hold(2.0)
+        try rec.finish()
+    }
+
+    // MARK: Annotate, forms, crop
+
+    /// Selects the first match of `text` while the pointer sweeps over it, then marks it up like the Highlight tool does.
+    static func markUp(_ ws: Workspace, _ rec: DemoRecorder, _ text: String) async throws {
+        guard let found = ws.file.pdf.findString(text, withOptions: []).first, let page = found.pages.first else { throw Timeout(what: "text \(text)") }
+        let b = found.bounds(for: page), i = ws.file.pdf.index(for: page)
+        await rec.glide(to: point(ws, page: i, CGPoint(x: b.minX, y: b.midY)), 0.6)
+        rec.click()
+        await rec.glide(to: point(ws, page: i, CGPoint(x: b.maxX, y: b.midY)), 0.8) { t in
+            ws.canvas?.setCurrentSelection(page.selection(from: CGPoint(x: b.minX, y: b.midY), to: CGPoint(x: b.minX + b.width * t, y: b.midY)), animate: false)
+        }
+        ws.canvas?.setCurrentSelection(found, animate: false)
+        ws.canvas?.applyMarkup()
+        await rec.record(0.3); await rec.hold(0.8)
+    }
+
+    static func annotate() async throws {
+        let (w, ws) = try await openDoc("report")
+        let rec = recorder("annotate", w)
+        ws.canvas?.go(to: PDFDestination(page: ws.file.pdf.page(at: 0)!, at: CGPoint(x: 0, y: 690)))
+        await DemoRecorder.settle(0.3)
+        rec.say("Highlight, underline or strike through text")
+        await pick(ws, rec, .markup)
+        try await markUp(ws, rec, "Payment is due within 30 days")
+        ws.markup = .underline
+        ws.color = .systemRed
+        try await markUp(ws, rec, "Invoice No. 2026-0412")
+
+        rec.say("Draw freehand")
+        await pick(ws, rec, .draw)
+        ws.lineWidth = 2
+        let ring = (0...36).map { i -> CGPoint in
+            let a = Double(i) / 36 * 2.15 * .pi + 2.2
+            return CGPoint(x: 492 + cos(a) * (50 + Double(i) * 0.12), y: 405 + sin(a) * 15)
+        }
+        await rec.glide(to: point(ws, page: 0, ring[0]), 0.5)
+        mouse(ws, .leftMouseDown, page: 0, ring[0]); rec.click()
+        for p in ring.dropFirst() {
+            mouse(ws, .leftMouseDragged, page: 0, p)
+            rec.cursor = point(ws, page: 0, p)
+            await rec.frame(0.035)
+        }
+        mouse(ws, .leftMouseUp, page: 0, ring.last!)
+        await rec.record(0.3); await rec.hold(0.8)
+
+        rec.say("Rectangles, ellipses, lines and arrows")
+        ws.shape = .arrow
+        await pick(ws, rec, .shape)
+        await drag(ws, rec, page: 0, from: CGPoint(x: 300, y: 345), to: CGPoint(x: 438, y: 388), 0.8)
+
+        rec.say("Notes stay attached to the page")
+        await pick(ws, rec, .note)
+        let spot = CGPoint(x: 215, y: 350)
+        await rec.glide(to: point(ws, page: 0, spot), 0.7)
+        mouse(ws, .leftMouseDown, page: 0, spot); rec.click()
+        await rec.record(0.3)
+        await type("Please check the total.", into: w.firstResponder as? NSTextView, rec)
+        await rec.hold(1.2)
+        ws.canvas?.commitEditor()
+        ws.tool = .browse
+        await rec.record(0.5); await rec.hold(1.8)
+        try rec.finish()
+    }
+
+    static func forms() async throws {
+        let (w, ws) = try await openDoc("form")
+        let rec = recorder("forms", w)
+        ws.forms.typed = ContactProfile(givenName: "Alex", familyName: "Sample", street: "Sample Road 12", postalCode: "12345",
+                                        city: "Springfield", company: "Acme Corporation")
+        let page = ws.file.pdf.page(at: 0)!
+        rec.say("Fill Form finds the places to fill in")
+        await rec.hold(0.6)
+        await pick(ws, rec, .fill)
+        await ws.forms.settle()
+        await rec.record(0.6); await rec.hold(1.2)
+        rec.say("Click a field: your own details are suggested")
+        let name = CGPoint(x: 210, y: 725)
+        await rec.glide(to: point(ws, page: 0, name), 0.8)
+        rec.click()
+        _ = ws.forms.click(name, on: page)
+        await rec.record(0.5); await rec.hold(1.4)
+        await type("Alex Sample", into: w.firstResponder as? NSTextView, rec)
+        await rec.hold(0.6)
+        ws.canvas?.commitEditor()
+        await rec.record(0.3)
+        rec.say("Or fill everything it recognises in one step")
+        await rec.glide(to: CGPoint(x: 634, y: size.height - 96), 0.8)
+        rec.click()
+        await ws.forms.fillAll()
+        await rec.record(0.6); await rec.hold(1.6)
+        rec.say("Type the rest yourself")
+        let quantity = CGPoint(x: 210, y: 549)
+        await rec.glide(to: point(ws, page: 0, quantity), 0.8)
+        rec.click()
+        _ = ws.forms.click(quantity, on: page)
+        await rec.record(0.5)
+        await type("4", into: w.firstResponder as? NSTextView, rec)
+        await rec.hold(0.5)
+        ws.canvas?.commitEditor()
+        await rec.record(0.5); await rec.hold(1.8)
+        try rec.finish()
+    }
+
+    static func crop() async throws {
+        let (w, ws) = try await openDoc("report")
+        let rec = recorder("crop", w)
+        ws.canvas?.scaleFactor = 0.68
+        ws.canvas?.go(to: PDFDestination(page: ws.file.pdf.page(at: 1)!, at: CGPoint(x: 0, y: 842)))
+        await DemoRecorder.settle(0.4)
+        rec.say("Crop: drag a box around what to keep")
+        await rec.hold(0.8)
+        await pick(ws, rec, .crop)
+        await drag(ws, rec, page: 1, from: CGPoint(x: 40, y: 735), to: CGPoint(x: 555, y: 280), 1.2)
+        await rec.record(0.6)
+        rec.say("The page shows only that part")
+        await rec.hold(2.0)
+        rec.say("Undo brings the rest back")
+        await rec.hold(0.6)
+        ws.file.undoManager?.undo()
+        await DemoRecorder.settle(0.8)            // PDFView scrolls back and redraws its tiles one by one
+        await rec.hold(1.8)
         try rec.finish()
     }
 

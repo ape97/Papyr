@@ -1,7 +1,7 @@
 import AppKit
 import PDFKit
 
-/// Silent text recognition for scanned pages: finds pages without a text layer, recognizes them in the background
+/// Silent text recognition for scanned pages: finds pages without a text layer, recognises them in the background
 /// (visible page first, then its neighbours, then the rest) and swaps them in without touching undo or the dirty state.
 @MainActor
 final class AutoOCR {

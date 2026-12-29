@@ -209,6 +209,11 @@ enum SelfTestForms {
         await swapping(check)
         await limits(check)
         await others(check)
+        buttons(check)
+        buttonTraps(check)
+        buttonCopies(check)
+        buttonsAcrossPages(check)
+        buttonLimits(check)
     }
 
     private static func labels(_ check: (Bool, String) -> Void) {
@@ -597,5 +602,521 @@ enum SelfTestForms {
         }
         let kinds = FormDetector.detect(d).map(\.kind)
         check(kinds == [.date, .date, .signature], "forms: date of a signature against a signature line (\(kinds))")
+    }
+
+    // MARK: Check boxes and radio buttons
+
+    /// A PDF from object bodies, numbered from 4; `annots` are on page 1, `second` on a page 2, `fields` in the form.
+    private static func handmade(annots: String, second: String? = nil, fields: String, _ objects: [String]) -> Data {
+        let page = { (annots: String) in "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[\(annots)]>>" }
+        let kids = second == nil ? "3 0 R" : "3 0 R \(objects.count + 4) 0 R"
+        let all = ["<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[\(fields)]>>>>", "<</Type/Pages/Kids[\(kids)]/Count \(second == nil ? 1 : 2)>>",
+                   page(annots)] + objects + (second.map { [page($0)] } ?? [])
+        var s = "%PDF-1.7\n", at: [Int] = []
+        for (i, o) in all.enumerated() { at.append(s.utf8.count); s += "\(i + 1) 0 obj\n\(o)\nendobj\n" }
+        let xref = s.utf8.count
+        s += "xref\n0 \(all.count + 1)\n0000000000 65535 f \n" + at.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        s += "trailer<</Size \(all.count + 1)/Root 1 0 R>>\nstartxref\n\(xref)\n%%EOF"
+        return Data(s.utf8)
+    }
+
+    private static func stateForm(_ content: String) -> String {
+        "<</Type/XObject/Subtype/Form/BBox[0 0 16 16]/Length \(content.utf8.count)>>stream\n\(content)\nendstream"
+    }
+    /// A red cross when on, a dot in the corner when off.
+    private static let crossForm = stateForm("1 0 0 RG 2 w 3 3 m 13 13 l S 3 13 m 13 3 l S"), dotForm = stateForm("0 g 0 0 1 1 re f")
+
+    private static func checkBox(_ entries: String) -> Data {
+        handmade(annots: "4 0 R", fields: "4 0 R", ["<</Type/Annot/Subtype/Widget/FT/Btn/T(a)/F 4/P 3 0 R/Rect[20 20 36 36]\(entries)>>", crossForm, dotForm])
+    }
+    private static func checkBox(state: String, value: String) -> Data { checkBox("/V/\(value)/AS/\(value)/AP<</N<</\(state) 5 0 R/Off 6 0 R>>>>") }
+
+    private struct Written { var v: String?, state: String?, parent: String?; var names: [String] = []; var onContent = "" }
+
+    /// The widgets of a page as written, read without PDFKit.
+    private static func written(_ data: Data, password: String = "", page number: Int = 1) -> [Written] {
+        guard let provider = CGDataProvider(data: data as CFData), let cg = CGPDFDocument(provider) else { return [] }
+        if cg.isEncrypted, !cg.unlockWithPassword(password) { return [] }
+        var annots: CGPDFArrayRef?
+        guard let page = cg.page(at: number)?.dictionary, CGPDFDictionaryGetArray(page, "Annots", &annots), let annots else { return [] }
+        func name(_ d: CGPDFDictionaryRef, _ key: String) -> String? {
+            var p: UnsafePointer<CChar>?
+            return CGPDFDictionaryGetName(d, key, &p) ? p.map { String(cString: $0) } : nil
+        }
+        return (0..<CGPDFArrayGetCount(annots)).compactMap { i in
+            var w: CGPDFDictionaryRef?, parent: CGPDFDictionaryRef?, ap: CGPDFDictionaryRef?, states: CGPDFDictionaryRef?
+            guard CGPDFArrayGetDictionary(annots, i, &w), let w else { return nil }
+            var out = Written(v: name(w, "V"), state: name(w, "AS"))
+            if CGPDFDictionaryGetDictionary(w, "Parent", &parent), let parent { out.parent = name(parent, "V") }
+            guard CGPDFDictionaryGetDictionary(w, "AP", &ap), let ap, CGPDFDictionaryGetDictionary(ap, "N", &states), let states else { return out }
+            var keys: [String] = [], content = ""
+            CGPDFDictionaryApplyBlock(states, { key, object, _ in
+                let n = String(cString: key)
+                keys.append(n)
+                var stream: CGPDFStreamRef?, format = CGPDFDataFormat.raw
+                if n != "Off", CGPDFObjectGetValue(object, .stream, &stream), let stream, let bytes = CGPDFStreamCopyData(stream, &format) {
+                    content = String(decoding: bytes as Data, as: UTF8.self)
+                }
+                return true
+            }, nil)
+            out.names = keys.sorted(); out.onContent = content
+            return out
+        }
+    }
+
+    /// Dark pixels PDFKit draws inside widget `i` of page 1, its border left out.
+    private static func ink(_ file: PDFFile, _ i: Int = 0) -> Int {
+        let page = file.pdf.page(at: 0)!, r = page.annotations[i].bounds.insetBy(dx: 2, dy: 2), side = 48
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(.white); ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        ctx.scaleBy(x: CGFloat(side) / r.width, y: CGFloat(side) / r.height)
+        ctx.translateBy(x: -r.minX, y: -r.minY)
+        page.draw(with: .mediaBox, to: ctx)
+        let p = ctx.data!.bindMemory(to: UInt8.self, capacity: side * side * 4)
+        return (0..<side * side).filter { Int(p[$0 * 4]) + Int(p[$0 * 4 + 1]) + Int(p[$0 * 4 + 2]) < 384 }.count
+    }
+
+    private static func buttons(_ check: (Bool, String) -> Void) {
+        func open(_ data: Data) -> PDFFile { PDFFile(document: PDFDocument(data: data) ?? PDFDocument()) }
+        func set(_ file: PDFFile, _ on: Bool, _ i: Int = 0) { file.pdf.page(at: 0)!.annotations[i].buttonWidgetState = on ? .onState : .offState }
+        func isOn(_ file: PDFFile, _ i: Int = 0) -> Bool { file.pdf.page(at: 0)!.annotations[i].buttonWidgetState == .onState }
+        func save(_ file: PDFFile, protect: PDFFile.Protection? = nil) -> Data { (try? file.saveData(protect: protect)) ?? Data() }
+        func ticked(_ w: Written?, _ name: String) -> Bool { w?.v == name && w?.state == name && w?.names == ["Off", name].sorted() }
+        func unticked(_ w: Written?) -> Bool { w?.v == "Off" && w?.state == "Off" && w?.names.count == 2 }
+        func say(_ w: [Written]) -> String { w.map { "V=\($0.v ?? "-") AS=\($0.state ?? "-") N=\($0.names)" }.joined(separator: "; ") }
+
+        for (name, state) in [("Yes", "Yes"), ("On", "On"), ("1", "1"), ("Ja bitte", "Ja#20bitte")] {
+            let file = open(checkBox(state: state, value: "Off"))
+            set(file, true)
+            let first = save(file), second = save(file), reloaded = open(second)
+            check([first, second].allSatisfy { ticked(written($0).first, name) && written($0).first?.onContent.contains("1 0 0 RG") == true }
+                  && isOn(reloaded) && ink(reloaded) > 100, "forms: a ticked box stays ticked with its own look, state \(name) (\(say(written(second))), \(ink(reloaded)))")
+            set(file, false)
+            let same = save(file)
+            set(reloaded, false)
+            let off = save(reloaded), back = open(off)
+            check(unticked(written(same).first) && unticked(written(off).first) && !isOn(back) && ink(back) < 20,
+                  "forms: and can be unticked and saved again, state \(name) (\(say(written(off))), \(ink(back)))")
+            set(back, true)
+            check(ticked(written(save(back)).first, name), "forms: ticked a second time, state \(name)")
+        }
+
+        let secret = open(checkBox(state: "On", value: "Off"))
+        set(secret, true)
+        let locked = save(secret, protect: .init(password: "pw", permissions: .all))
+        check(PDFDocument(data: locked)?.isLocked == true && ticked(written(locked, password: "pw").first, "On"),
+              "forms: a ticked box in a password-protected save (\(say(written(locked, password: "pw"))))")
+        let bare = open(checkBox(state: "On", value: "Off"))
+        bare.metaStripped = true
+        set(bare, true)
+        check(ticked(written(save(bare)).first, "On"), "forms: a ticked box in a save without metadata")
+
+        // saved by a build without the repair: one flat stream, /V a string, a stale /AS
+        let damaged = open(checkBox("/V(On)/AS/Off/AP<</N 5 0 R>>"))
+        let healed = open(save(damaged))
+        let fine = ticked(written(save(healed)).first, "Yes") || ticked(written(save(healed)).first, "On")
+        set(healed, false)
+        check(fine && ink(open(save(healed))) < 20, "forms: a box damaged by an earlier save is repaired (\(say(written(save(damaged)))))")
+
+        let kid = { (state: String, y: Int) in
+            "<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Parent 4 0 R/Rect[20 \(y) 36 \(y + 16)]/AS/Off/AP<</N<</\(state) 5 0 R/Off 6 0 R>>>>>>"
+        }
+        let group = open(handmade(annots: "7 0 R 8 0 R", fields: "4 0 R",
+                                  ["<</FT/Btn/Ff 49152/T(r)/V/Off/Kids[7 0 R 8 0 R]>>", crossForm, dotForm, kid("A", 20), kid("Ja#20bitte", 60)]))
+        set(group, true, 1)
+        let b = save(group), chosen = open(b)
+        check(written(b).map(\.parent) == ["Ja bitte", "Ja bitte"] && written(b).map(\.state) == ["Off", "Ja bitte"]
+              && !isOn(chosen, 0) && isOn(chosen, 1) && ink(chosen, 1) > 100 && ink(chosen, 0) < 20,
+              "forms: a radio choice survives save and reload (\(say(written(b))))")
+        set(chosen, true, 0)
+        let a = save(chosen), other = open(a)
+        check(written(a).map(\.parent) == ["A", "A"] && written(a).map(\.state) == ["A", "Off"] && isOn(other, 0) && !isOn(other, 1),
+              "forms: the radio choice can be changed (\(say(written(a))))")
+
+        // the same damage on a radio group: the on names are gone, so neither button may be guessed at
+        let lost = { (value: String, y: Int) in
+            "<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Parent 4 0 R/Rect[20 \(y) 36 \(y + 16)]/V(\(value))/AS/Off/AP<</N 5 0 R>>>>"
+        }
+        let dead = open(handmade(annots: "6 0 R 7 0 R", fields: "4 0 R",
+                                 ["<</FT/Btn/Ff 49152/T(r)/V(A)/Kids[6 0 R 7 0 R]>>", crossForm, lost("A", 20), lost("Off", 60)]))
+        let still = open(save(dead))
+        check([dead, still].allSatisfy { !isOn($0, 0) && !isOn($0, 1) }, "forms: a damaged radio group is not turned on as a whole")
+
+        // PDFKit's own new boxes, as on the demo order form: the tick shows on screen and in the file
+        let demo = open(DemoDocs.form())
+        let i = demo.pdf.page(at: 0)!.annotations.firstIndex { $0.fieldName == "express" }!
+        set(demo, true, i)
+        let onScreen = ink(demo, i)
+        let ordered = save(demo), again = open(ordered)
+        check(onScreen > 100 && isOn(again, i) && ink(again, i) > 100 && written(ordered)[i].names == ["Off", "Yes"],
+              "forms: a new box shows its tick at once and after reload (\(onScreen), \(ink(again, i)))")
+        set(again, false, i)
+        check(ink(again, i) < 20 && ink(open(save(again)), i) < 20, "forms: and loses it again")
+    }
+
+    /// V (text or name), AS, and the normal appearance (state names with their content) of each widget of page 1.
+    private static func buttonValues(_ data: Data) -> [String] {
+        guard let provider = CGDataProvider(data: data as CFData), let cg = CGPDFDocument(provider) else { return [] }
+        var annots: CGPDFArrayRef?
+        guard let page = cg.page(at: 1)?.dictionary, CGPDFDictionaryGetArray(page, "Annots", &annots), let annots else { return [] }
+        func content(_ s: CGPDFStreamRef) -> String {
+            var format = CGPDFDataFormat.raw
+            return String(decoding: CGPDFStreamCopyData(s, &format) as Data? ?? Data(), as: UTF8.self)
+        }
+        return (0..<CGPDFArrayGetCount(annots)).map { i in
+            var w: CGPDFDictionaryRef?, ap: CGPDFDictionaryRef?, states: CGPDFDictionaryRef?, flat: CGPDFStreamRef?, parent: CGPDFDictionaryRef?
+            var name: UnsafePointer<CChar>?, string: CGPDFStringRef?
+            guard CGPDFArrayGetDictionary(annots, i, &w), let w else { return "-" }
+            var node = w
+            var object: CGPDFObjectRef?
+            if !CGPDFDictionaryGetObject(w, "V", &object), CGPDFDictionaryGetDictionary(w, "Parent", &parent), let parent { node = parent }
+            var v = "-", state = "-", look = "-"
+            if CGPDFDictionaryGetName(node, "V", &name), let name { v = "/" + String(cString: name) }
+            else if CGPDFDictionaryGetString(node, "V", &string), let string { v = CGPDFStringCopyTextString(string) as String? ?? "?" }
+            if CGPDFDictionaryGetName(w, "AS", &name), let name { state = String(cString: name) }
+            if CGPDFDictionaryGetDictionary(w, "AP", &ap), let ap {
+                if CGPDFDictionaryGetStream(ap, "N", &flat), let flat { look = content(flat) }
+                else if CGPDFDictionaryGetDictionary(ap, "N", &states), let states {
+                    var parts: [String] = []
+                    CGPDFDictionaryApplyBlock(states, { key, object, _ in
+                        var stream: CGPDFStreamRef?
+                        if CGPDFObjectGetValue(object, .stream, &stream), let stream { parts.append(String(cString: key) + "=" + content(stream)) }
+                        return true
+                    }, nil)
+                    look = parts.sorted().joined(separator: ",")
+                }
+            }
+            return "V \(v) AS \(state) N \(look.trimmingCharacters(in: .whitespacesAndNewlines))"
+        }
+    }
+
+    /// Cases where repairing check boxes must leave things alone, or must not fall over.
+    private static func buttonTraps(_ check: (Bool, String) -> Void) {
+        func open(_ data: Data) -> PDFFile { PDFFile(document: PDFDocument(data: data) ?? PDFDocument()) }
+        func save(_ file: PDFFile) -> Data { (try? file.saveData()) ?? Data() }
+        let widget = "<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[20 20 36 36]"
+        let states = "/AP<</N<</Yes 6 0 R/Off 7 0 R>>>>"
+
+        // a text field in the same place as a check box, both orders
+        for textFirst in [true, false] {
+            let textField = widget + "/FT/Tx/T(t)/DA(/Helv 8 Tf 0 g)/V(hello)/AP<</N 8 0 R>>>>"
+            let box = widget + "/FT/Btn/T(a)/V/Off/AS/Off" + states + ">>"
+            let data = handmade(annots: textFirst ? "4 0 R 5 0 R" : "5 0 R 4 0 R", fields: "4 0 R 5 0 R",
+                                [textField, box, crossForm, dotForm, stateForm("0 0 1 rg 1 1 4 4 re f")])
+            let text = textFirst ? 0 : 1, other = 1 - text
+            let before = buttonValues(data), file = open(data), after = buttonValues(save(file))
+            check(after.count == 2 && after[text] == before[text],
+                  "forms: a text field sharing a check box's place keeps value and look (\(after))")
+            file.pdf.page(at: 0)!.annotations[other].buttonWidgetState = .onState
+            let ticked = buttonValues(save(file))
+            check(ticked.count == 2 && ticked[text] == before[text] && ticked[other].hasPrefix("V /Yes AS Yes N Off=0 g"),
+                  "forms: and ticking that box repairs only the box (\(ticked))")
+        }
+
+        // coordinates far outside anything a page can have
+        let huge = handmade(annots: "4 0 R", fields: "4 0 R",
+                            ["<</Type/Annot/Subtype/Widget/FT/Btn/T(a)/Rect[0 0 100000000000000000000 16]/AP<</N 5 0 R>>>>", crossForm])
+        check(!save(open(huge)).isEmpty, "forms: a box with a huge rectangle opens and saves")
+
+        // appearances that refer to themselves or nest without end: not copied, never a crash or a hang
+        func timed(_ data: Data) -> (bytes: Int, seconds: Double) {
+            let start = Date()
+            let file = open(data)
+            file.pdf.page(at: 0)?.annotations.first?.buttonWidgetState = .onState
+            return (save(file).count, Date().timeIntervalSince(start))
+        }
+        let box = widget + "/FT/Btn/T(a)/V/Off/AS/Off/AP<</N<</Yes 5 0 R/Off 6 0 R>>>>>>"
+        func form(_ resources: String) -> String {
+            "<</Type/XObject/Subtype/Form/BBox[0 0 16 16]/Resources \(resources)/Length 0>>stream\n\nendstream"
+        }
+        let itself = handmade(annots: "4 0 R", fields: "4 0 R",
+                              [box, form("7 0 R"), dotForm, "<</A 7 0 R/B 7 0 R/C 7 0 R/D 7 0 R>>"])
+        // 40 dictionaries, each naming the next one twice: a trillion copies when followed without a budget
+        let branching = handmade(annots: "4 0 R", fields: "4 0 R",
+                                 [box, form("7 0 R"), dotForm] + (7..<47).map { "<</A \($0 + 1) 0 R/B \($0 + 1) 0 R>>" } + ["<<>>"])
+        let looped = timed(itself), wide = timed(branching)
+        check(looped.bytes > 0 && wide.bytes > 0 && looped.seconds + wide.seconds < 20,
+              "forms: appearances referring to themselves are bounded (\(looped), \(wide))")
+        let links = 200_000
+        let chain = handmade(annots: "4 0 R", fields: "4 0 R",
+                             [box, form("<</XObject<</F 7 0 R>>>>"), dotForm]
+                             + (7..<(7 + links)).map { form("<</XObject<</F \($0 + 1) 0 R>>>>") } + [form("<<>>")])
+        let deep = timed(chain)
+        check(deep.bytes > 0 && deep.seconds < 30, "forms: a chain of \(links) nested forms is bounded (\(deep))")
+
+        // copies of the pages keep the second radio choice (serializing switches it off in memory)
+        let kid = { (name: String, y: Int) in
+            "<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Parent 4 0 R/Rect[20 \(y) 36 \(y + 16)]/AS/\(name == "B" ? name : "Off")/AP<</N<</\(name) 7 0 R/Off 8 0 R>>>>>>"
+        }
+        let radio = handmade(annots: "5 0 R 6 0 R", fields: "4 0 R",
+                             ["<</FT/Btn/Ff 49152/T(r)/V/B/Kids[5 0 R 6 0 R]>>", kid("A", 20), kid("B", 60), crossForm, dotForm])
+        let source = open(radio)
+        let pages = [source.pdf.page(at: 0)!]
+        let merged = PDFDocument()
+        for doc in [source.pdf, PDFDocument(data: checkBox(state: "Yes", value: "Off"))!] {
+            merged.insert(doc.page(at: 0)!.copy() as! PDFPage, at: merged.pageCount)
+        }
+        let copies: [(String, Data?)] = [
+            ("split", (try? source.exportSplit(.every(1)))?.first?.data),
+            ("extract", try? source.exportData(pages: pages)),
+            ("extracted document", OutlineWriter.data(source.extract(pages))),
+            ("merge", OutlineWriter.data(merged))]
+        for (how, data) in copies {
+            let out = data.map { written($0) } ?? [], back = open(data ?? Data()).pdf.page(at: 0)?.annotations ?? []
+            check(out.map(\.state) == ["Off", "B"] && back.map(\.buttonWidgetState) == [.offState, .onState],
+                  "forms: \(how) keeps the second radio choice (\(out.map { "\($0.v ?? "-")/\($0.state ?? "-")" }))")
+        }
+        check(source.pdf.page(at: 0)!.annotations.map(\.buttonWidgetState) == [.offState, .onState],
+              "forms: and the source keeps it on screen")
+
+        // /V as a string beside a state named otherwise: the shown state counts
+        let shown = open(checkBox("/V(Yes)/AS/On/AP<</N<</On 5 0 R/Off 6 0 R>>>>"))
+        let kept = written(save(shown)).first
+        check(kept?.v == "On" && kept?.state == "On", "forms: a shown tick survives a mismatching value (\(kept?.v ?? "-")/\(kept?.state ?? "-"))")
+
+        // a healthy form: ticked and empty box, radio choice, inherited type, names with dots and umlauts
+        let at = { (x: Int) in "<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[\(x) 20 \(x + 16) 36]" }
+        let healthy = handmade(annots: "4 0 R 5 0 R 8 0 R 9 0 R", fields: "4 0 R 5 0 R 6 0 R", [
+            at(20) + "/FT/Btn/T(Zustimmung f\\374r \\304)/V/Yes/AS/Yes/AP<</N<</Yes 10 0 R/Off 11 0 R>>>>>>",
+            at(40) + "/FT/Btn/T(empty)/V/Off/AS/Off/AP<</N<</Yes 10 0 R/Off 11 0 R>>>>>>",
+            "<</T(top)/Kids[7 0 R]>>",
+            "<</FT/Btn/Ff 49152/T(r)/V/B/Parent 6 0 R/Kids[8 0 R 9 0 R]>>",
+            at(60) + "/Parent 7 0 R/AS/Off/AP<</N<</A 10 0 R/Off 11 0 R>>>>>>",
+            at(80) + "/Parent 7 0 R/AS/B/AP<</N<</B 10 0 R/Off 11 0 R>>>>>>",
+            crossForm, dotForm])
+        let before = buttonValues(healthy), after = buttonValues(save(open(healthy)))
+        check(before.count == 4 && after == before, "forms: opening and saving leaves a healthy form as it is (\(after))")
+    }
+
+    /// Two radio buttons of one field, `on` chosen.
+    private static func radioGroup(_ on: String) -> Data {
+        let kid = { (name: String, y: Int) in
+            "<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Parent 4 0 R/Rect[20 \(y) 36 \(y + 16)]/AS/\(name == on ? name : "Off")/AP<</N<</\(name) 7 0 R/Off 8 0 R>>>>>>"
+        }
+        return handmade(annots: "5 0 R 6 0 R", fields: "4 0 R",
+                        ["<</FT/Btn/Ff 49152/T(r)/V/\(on)/Kids[5 0 R 6 0 R]>>", kid("A", 20), kid("B", 60), crossForm, dotForm])
+    }
+
+    /// One radio group with a button on each of two pages: copying one page must not touch the other one.
+    private static func buttonsAcrossPages(_ check: (Bool, String) -> Void) {
+        func form(_ on: String) -> PDFFile {
+            let kid = { (name: String, page: Int) in
+                "<</Type/Annot/Subtype/Widget/F 4/P \(page) 0 R/Parent 4 0 R/Rect[20 20 36 36]/AS/\(name == on ? name : "Off")/AP<</N<</\(name) 7 0 R/Off 8 0 R>>>>>>"
+            }
+            let data = handmade(annots: "5 0 R", second: "6 0 R", fields: "4 0 R",
+                                ["<</FT/Btn/Ff 49152/T(r)/V/\(on)/Kids[5 0 R 6 0 R]>>", kid("A", 3), kid("B", 9), crossForm, dotForm])
+            return PDFFile(document: PDFDocument(data: data) ?? PDFDocument())
+        }
+        func states(_ doc: PDFDocument?) -> [String] {
+            (0..<(doc?.pageCount ?? 0)).map { i in
+                doc?.page(at: i)?.annotations.first?.buttonWidgetState == .onState ? (i == 0 ? "A" : "B") : "Off"
+            }
+        }
+        let ways: [(name: String, pages: [Int])] = [
+            ("extract 1", [0]), ("extract 2", [1]), ("extract both", [0, 1]), ("export 1", [0]), ("export both", [0, 1]),
+            ("protected export", [0, 1]), ("split", [0]), ("split by size", [0, 1]), ("duplicate 1", [0]), ("duplicate 2", [1])]
+        for (loaded, chosen) in [("A", 1), ("B", 0), ("Off", 1)] {
+            let shown = [chosen == 0 ? "A" : "Off", chosen == 1 ? "B" : "Off"]
+            for saved in [false, true] {
+                var wrong: [String] = []
+                for (how, numbers) in ways {
+                    let file = form(loaded)
+                    file.pdf.page(at: chosen)?.annotations.first?.buttonWidgetState = .onState
+                    if saved { _ = try? file.saveData() }
+                    if states(file.pdf) != shown { wrong.append("\(how): start \(states(file.pdf))") }
+                    let pages = numbers.compactMap { file.pdf.page(at: $0) }
+                    let password = how == "protected export" ? "pw" : ""
+                    let data: Data?
+                    switch how {
+                    case "protected export": data = try? file.exportData(pages: pages, protect: .init(password: "pw", permissions: .all))
+                    case "split": data = (try? file.exportSplit(.every(1)))?.first?.data
+                    case "split by size": data = (try? file.exportSplit(.maxBytes(10_000)))?.first?.data       // the smallest limit: both pages fit
+                    case _ where how.hasPrefix("extract"): data = OutlineWriter.data(file.extract(pages))
+                    case _ where how.hasPrefix("export"): data = try? file.exportData(pages: pages)
+                    default:
+                        file.duplicate(pages)       // the copy stands right behind its page
+                        let copy = file.pdf.page(at: numbers[0] + 1)?.annotations.first?.buttonWidgetState == .onState
+                        if copy != (shown[numbers[0]] != "Off") { wrong.append("\(how): copy on screen \(copy)") }
+                        file.pdf.removePage(at: numbers[0] + 1)
+                        data = nil
+                    }
+                    if !how.hasPrefix("duplicate") {
+                        let out = numbers.indices.flatMap { written(data ?? Data(), password: password, page: $0 + 1) }.map { $0.state ?? "-" }
+                        if out != numbers.map({ shown[$0] }) { wrong.append("\(how): copy \(out)") }
+                    }
+                    if states(file.pdf) != shown { wrong.append("\(how): source on screen \(states(file.pdf))") }
+                    let after = (try? file.saveData()) ?? Data()
+                    let kept = (written(after) + written(after, page: 2)).map { $0.state ?? "-" }
+                    if kept != shown { wrong.append("\(how): source saved \(kept)") }
+                }
+                check(wrong.isEmpty, "forms: a radio group across pages keeps its choice (\(loaded) loaded)\(saved ? " after a save" : "") (\(wrong.joined(separator: ", ")))")
+            }
+        }
+    }
+
+    /// Everything that leaves through a copy of the pages carries the state on screen, not the loaded one.
+    private static func buttonCopies(_ check: (Bool, String) -> Void) {
+        func open(_ data: Data) -> PDFFile { PDFFile(document: PDFDocument(data: data) ?? PDFDocument()) }
+        func states(_ doc: PDFDocument?) -> [Bool] { doc?.page(at: 0)?.annotations.map { $0.buttonWidgetState == .onState } ?? [] }
+        /// Sets a box, or like a click only the chosen radio button (`every`: the others as well, before it).
+        func set(_ file: PDFFile, _ on: [Bool], every: Bool = false) {
+            for (a, state) in zip(file.pdf.page(at: 0)!.annotations, on) where state || on.count == 1 || every {
+                a.buttonWidgetState = state ? .onState : .offState
+            }
+        }
+        let secret = (try? open(radioGroup("A")).saveData(protect: .init(password: "pw", permissions: .all))) ?? Data()
+        func unlocked() -> PDFFile {
+            let file = open(secret)
+            _ = file.pdf.unlock(withPassword: "pw")
+            file.unlockPassword = "pw"
+            file.liftRestrictionsAfterUnlock()
+            return file
+        }
+        let cases: [(name: String, make: () -> PDFFile, on: [Bool], shown: [String], password: String)] = [
+            ("an unticked box", { open(checkBox(state: "Yes", value: "Yes")) }, [false], ["Off"], ""),
+            ("a ticked box", { open(checkBox(state: "Yes", value: "Off")) }, [true], ["Yes"], ""),
+            ("a changed radio choice", { open(radioGroup("A")) }, [false, true], ["Off", "B"], ""),
+            ("a changed choice in a protected file", unlocked, [false, true], ["Off", "B"], "pw")]
+        for c in cases {
+            for (saved, every) in [(false, false), (true, false), (false, true), (true, true)] where !every || c.on.count > 1 {
+                var wrong: [String] = []
+                for how in ["export of pages", "split", "extract", "export", "image copy", "compression copy", "duplicate"] {
+                    let file = c.make()
+                    set(file, c.on, every: every)
+                    if saved { _ = try? file.saveData() }
+                    let pages = [file.pdf.page(at: 0)!]
+                    let data: Data?
+                    switch how {
+                    case "export of pages": data = try? file.exportData(pages: pages)
+                    case "split": data = (try? file.exportSplit(.every(1)))?.first?.data
+                    case "extract": data = OutlineWriter.data(file.extract(pages))
+                    case "export": data = try? file.exportData()
+                    case "image copy":
+                        let copy = try? file.detachedCopy(pages: pages)
+                        if states(copy?.pdf) != c.on { wrong.append("image copy on screen") }
+                        data = copy.flatMap { OutlineWriter.data($0.pdf) }
+                    case "compression copy": data = try? file.detachedCopy().saveData(clear: true)
+                    default:
+                        file.duplicate(pages)
+                        data = try? file.exportData(pages: [file.pdf.page(at: 1)!])
+                    }
+                    let out = written(data ?? Data(), password: c.password)
+                    let back = PDFDocument(data: data ?? Data())
+                    if back?.isLocked == true { _ = back?.unlock(withPassword: c.password) }
+                    let radio = c.on.count > 1
+                    let fine = out.map(\.state) == c.shown && out.allSatisfy { ($0.v ?? $0.parent) == (radio ? "B" : c.shown[0]) } && states(back) == c.on
+                    if !fine { wrong.append("\(how) \(out.map { "\($0.v ?? $0.parent ?? "-")/\($0.state ?? "-")" })") }
+                    if states(file.pdf) != c.on { wrong.append("\(how) changed the source") }
+                }
+                check(wrong.isEmpty, "forms: copies keep \(c.name)\(saved ? " after a save" : "")\(every ? ", all set" : "") (\(wrong.joined(separator: ", ")))")
+            }
+        }
+
+        // two forms with the same field names merged: one field has one value, and no widget contradicts it
+        for (name, first, second) in [("radio groups", radioGroup("A"), radioGroup("B")),
+                                      ("boxes", checkBox(state: "Yes", value: "Yes"), checkBox(state: "Yes", value: "Off")),
+                                      ("boxes, the ticked one last", checkBox(state: "Yes", value: "Off"), checkBox(state: "Yes", value: "Yes"))] {
+            let merged = PDFDocument()
+            for source in [open(first), open(second)] {
+                merged.insert(CheckboxRepair.copy(source.pdf.page(at: 0)!)!, at: merged.pageCount)
+            }
+            _ = OutlineWriter.data(merged)
+            let data = OutlineWriter.data(merged) ?? Data()      // the first writing must not change anything on screen
+            let out = written(data) + written(data, page: 2)
+            let values = Set(out.compactMap { $0.parent ?? $0.v }), shown = out.compactMap(\.state).filter { $0 != "Off" }
+            let alone = written((try? open(first).saveData()) ?? Data()).map(\.state)
+            check(values.count <= 1 && shown.allSatisfy(values.contains) && Array(out.map(\.state).prefix(alone.count)) == alone,
+                  "forms: merged \(name) agree with their value and the first form stays as it was (\(out.map { "\($0.parent ?? $0.v ?? "-")/\($0.state ?? "-")" }))")
+        }
+
+        // a box ticked after merging is kept, also in a copy of the merged document
+        for copied in [false, true] {
+            let merged = open(checkBox(state: "Yes", value: "Off")), second = open(checkBox(state: "Yes", value: "Off"))
+            merged.pdf.insert(CheckboxRepair.copy(second.pdf.page(at: 0)!)!, at: 1)
+            merged.pdf.page(at: 1)!.annotations[0].buttonWidgetState = .onState
+            let data = (copied ? OutlineWriter.data(merged.extract([merged.pdf.page(at: 0)!, merged.pdf.page(at: 1)!])) : try? merged.saveData()) ?? Data()
+            let out = (written(data) + written(data, page: 2)).map { "\($0.v ?? $0.parent ?? "-")/\($0.state ?? "-")" }
+            check(out == ["Yes/Yes", "Yes/Yes"], "forms: a box ticked after merging is kept\(copied ? " in a copy" : "") (\(out))")
+        }
+
+        // radio buttons sharing one export value without RadiosInUnison: PDFKit reports both on, one shows
+        for flags in [49152, 49152 + (1 << 25)] {
+            for (a, b) in [("Yes", "Off"), ("Off", "Yes")] {
+                let kid = { (state: String, y: Int) in
+                    "<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Parent 4 0 R/Rect[20 \(y) 36 \(y + 16)]/AS/\(state)/AP<</N<</Yes 7 0 R/Off 8 0 R>>>>>>"
+                }
+                let data = handmade(annots: "5 0 R 6 0 R", fields: "4 0 R",
+                                    ["<</FT/Btn/Ff \(flags)/T(r)/V/Yes/Kids[5 0 R 6 0 R]>>", kid(a, 20), kid(b, 60), crossForm, dotForm])
+                let out = written((try? open(data).saveData()) ?? Data())
+                check(out.map(\.state) == [a, b], "forms: twin radio buttons stay as they were, flags \(flags) (\(out.map { $0.state ?? "-" }))")
+            }
+        }
+
+        // field and state names outside Latin-1 (PDFDocEncoding), state names that are not UTF-8
+        let entries = { (field: String, state: String) in "/T(\(field))/V/Off/AS/Off/AP<</N<</\(state) 5 0 R/Off 6 0 R>>>>" }
+        let named = { (field: String, state: String) in
+            handmade(annots: "4 0 R", fields: "4 0 R", ["<</Type/Annot/Subtype/Widget/FT/Btn/F 4/P 3 0 R/Rect[20 20 36 36]\(entries(field, state))>>", crossForm, dotForm])
+        }
+        for (field, state) in [("A\\240B", "Yes"), ("A\\200B", "Yes"), ("A\\205B", "Yes"), ("A\\234B", "Yes"), ("a", "#A0"), ("a", "#E2#82#AC"), ("a", "#E9")] {
+            let file = open(named(field, state))
+            set(file, [true])
+            let data = (try? file.saveData()) ?? Data()
+            let text = String(decoding: data, as: UTF8.self)
+            check(text.contains("/V /\(state)") && text.contains("/AS /\(state)") && states(open(data).pdf) == [true],
+                  "forms: the tick of a box named \(field) \(state) is kept")
+        }
+    }
+
+    /// What the repair copies is bounded per box: a box that is too large stays as PDFKit wrote it, the next one does not.
+    private static func buttonLimits(_ check: (Bool, String) -> Void) {
+        /// Box a has `first` as its on appearance (object 8), box b a small one.
+        func pair(_ first: Data) -> Data {
+            let widget = { (name: String, y: Int, on: Int) in
+                "<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/FT/Btn/T(\(name))/Rect[20 \(y) 36 \(y + 16)]/V/Off/AS/Off/AP<</N<</Yes \(on) 0 R/Off 7 0 R>>>>>>"
+            }
+            let objects = ["<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R 5 0 R]>>>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                           "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[4 0 R 5 0 R]>>",
+                           widget("a", 20, 8), widget("b", 60, 6), crossForm, dotForm].map { Data($0.utf8) } + [first]
+            var data = Data("%PDF-1.7\n".utf8), at: [Int] = []
+            for (i, object) in objects.enumerated() {
+                at.append(data.count)
+                data += Data("\(i + 1) 0 obj\n".utf8) + object + Data("\nendobj\n".utf8)
+            }
+            let xref = data.count
+            data += Data(("xref\n0 \(objects.count + 1)\n0000000000 65535 f \n" + at.map { String(format: "%010d 00000 n \n", $0) }.joined()
+                          + "trailer<</Size \(objects.count + 1)/Root 1 0 R>>\nstartxref\n\(xref)\n%%EOF").utf8)
+            return data
+        }
+        func packed(_ plain: Data) -> Data {
+            var out = Data([0x78, 0x9C]) + ((try? (plain as NSData).compressed(using: .zlib) as Data) ?? Data())
+            var a: UInt32 = 1, b: UInt32 = 0
+            for byte in plain { a = (a + UInt32(byte)) % 65521; b = (b + a) % 65521 }
+            withUnsafeBytes(of: (b << 16 | a).bigEndian) { out.append(contentsOf: $0) }
+            return Data("<</Type/XObject/Subtype/Form/BBox[0 0 16 16]/Filter/FlateDecode/Length \(out.count)>>stream\n".utf8)
+                + out + Data("\nendstream".utf8)
+        }
+        var seed: UInt32 = 1
+        let noise = Data((0..<400_000).map { _ in seed = seed &* 1_103_515_245 &+ 12345; return UInt8(truncatingIfNeeded: seed >> 16) })
+        for (name, first) in [("unpacks to more than a box may take", packed(Data(repeating: 32, count: 17 << 20))),
+                              ("is too long to be unpacked at all", packed(noise))] {
+            let data = pair(first)
+            let file = PDFFile(document: PDFDocument(data: data) ?? PDFDocument())
+            file.pdf.page(at: 0)?.annotations.reversed().forEach { $0.buttonWidgetState = .onState }
+            let out = written((try? file.saveData()) ?? Data())
+            check(out.count == 2 && out[0].names.isEmpty && out[1].v == "Yes" && out[1].state == "Yes",
+                  "forms: an appearance that \(name) is left, the next box is still repaired (\(out.map { "\($0.state ?? "-") \($0.names)" }))")
+        }
+
+        // a thousand copies of a dictionary with a long key count with their keys
+        let key = String(repeating: "k", count: 100_000)
+        let box = "<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/FT/Btn/T(a)/Rect[20 20 36 36]/V/Off/AS/Off/AP<</N<</Yes 5 0 R/Off 6 0 R>>>>>>"
+        let form = "<</Type/XObject/Subtype/Form/BBox[0 0 16 16]/Resources 7 0 R/Length 0>>stream\n\nendstream"
+        let data = handmade(annots: "4 0 R", fields: "4 0 R",
+                            [box, form, dotForm] + (7..<17).map { "<</A \($0 + 1) 0 R/B \($0 + 1) 0 R>>" } + ["<</\(key) 1>>"])
+        let file = PDFFile(document: PDFDocument(data: data) ?? PDFDocument())
+        file.pdf.page(at: 0)?.annotations.first?.buttonWidgetState = .onState
+        let size = (try? file.saveData())?.count ?? 0
+        check(size > 0 && size < 2_000_000, "forms: long dictionary keys are bounded (\(data.count) bytes in, \(size) out)")
     }
 }

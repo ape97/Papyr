@@ -72,7 +72,7 @@ enum DropHandler {
 extension PDFFile {
     /// Copies every page of `doc` in after page `index` (one undo step).
     func insertPages(of doc: PDFDocument, after index: Int) {
-        let pages = (0..<doc.pageCount).compactMap { doc.page(at: $0)?.copy() as? PDFPage }
+        let pages = (0..<doc.pageCount).compactMap { doc.page(at: $0).flatMap(CheckboxRepair.copy) }
         guard !pages.isEmpty else { return }
         insert(pages, at: index + 1, name: "Insert Pages")
     }

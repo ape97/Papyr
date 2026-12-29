@@ -144,7 +144,9 @@ enum FormTools {
                 guard let s = v as? String, !isBool(v) else { throw ToolError("Radio group '\(name)' takes one of its options as a string.") }
                 let opts = ws.map(\.buttonWidgetStateString)
                 guard opts.contains(s) else { throw ToolError("'\(s)' is not an option of radio group '\(name)'. Options: \(opts.joined(separator: ", ")).") }
-                ws.forEach { $0.buttonWidgetState = $0.buttonWidgetStateString == s ? .onState : .offState }
+                // switching a sibling off clears the whole group in PDFKit: the chosen one goes last
+                ws.filter { $0.buttonWidgetStateString != s }.forEach { $0.buttonWidgetState = .offState }
+                ws.first { $0.buttonWidgetStateString == s }?.buttonWidgetState = .onState
             case "choice", "list":
                 let s = "\(v)"
                 let opts = ws[0].choices ?? []

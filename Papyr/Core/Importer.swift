@@ -20,7 +20,7 @@ enum Importer {
         let copy = PDFDocument()
         var map = [ObjectIdentifier: PDFPage]()
         for i in 0..<doc.pageCount {
-            guard let old = doc.page(at: i), let page = old.copy() as? PDFPage else { return nil }
+            guard let old = doc.page(at: i), let page = CheckboxRepair.copy(old) else { return nil }
             map[ObjectIdentifier(old)] = page
             copy.insert(page, at: copy.pageCount)
         }

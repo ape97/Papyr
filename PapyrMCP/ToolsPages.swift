@@ -66,7 +66,7 @@ enum PageFileTools {
         let src = try Files.open(a)
         let pages = try PageRange.parse(a.raw["pages"]!, count: src.doc.pageCount, name: "pages")
         let out = PDFDocument()
-        for i in pages { if let c = src.doc.page(at: i)?.copy() as? PDFPage { out.insert(c, at: out.pageCount) } }
+        for i in pages { if let c = src.doc.page(at: i).flatMap(CheckboxRepair.copy) { out.insert(c, at: out.pageCount) } }
         let target = try Files.output(a, source: src.url, suffix: "pages \(PageRange.describe(pages))")
         return ToolResult(data: try Files.write(out, to: target, protection: src.protection))
     }
@@ -124,7 +124,7 @@ enum PageFileTools {
         let pick = try a.pages("source_pages", count: other.doc.pageCount)
         let after = try a.int("after", default: src.doc.pageCount, min: 0, max: src.doc.pageCount)!
         var at = after
-        for i in pick { if let c = other.doc.page(at: i)?.copy() as? PDFPage { src.doc.insert(c, at: at); at += 1 } }
+        for i in pick { if let c = other.doc.page(at: i).flatMap(CheckboxRepair.copy) { src.doc.insert(c, at: at); at += 1 } }
         var r = try Files.write(src, a)
         r["inserted"] = pick.count
         r["inserted_at"] = "\(after + 1)-\(after + pick.count)"
@@ -158,7 +158,7 @@ enum PageFileTools {
             if firstURL == nil { firstURL = u }
             let doc = try Convert.anyDocument(u, password: pw, name: name).doc
             let pick = try pagesSpec.map { try PageRange.parse($0, count: doc.pageCount, name: "\(name).pages") } ?? Array(0..<doc.pageCount)
-            for i in pick { if let c = doc.page(at: i)?.copy() as? PDFPage { out.insert(c, at: out.pageCount) } }
+            for i in pick { if let c = doc.page(at: i).flatMap(CheckboxRepair.copy) { out.insert(c, at: out.pageCount) } }
             parts.append(["file": u.lastPathComponent, "pages": pick.count])
         }
         let target = try Files.output(a, source: firstURL, suffix: "merged")
@@ -194,7 +194,7 @@ enum PageFileTools {
         var outputs: [JSON] = []
         for (g, t) in zip(groups, targets) {
             let out = PDFDocument()
-            for i in g { if let c = src.doc.page(at: i)?.copy() as? PDFPage { out.insert(c, at: out.pageCount) } }
+            for i in g { if let c = src.doc.page(at: i).flatMap(CheckboxRepair.copy) { out.insert(c, at: out.pageCount) } }
             var r = try Files.write(out, to: t, protection: src.protection)
             r["source_pages"] = PageRange.describe(g)
             outputs.append(r)

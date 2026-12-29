@@ -12,8 +12,8 @@ configFiles:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.1.1"
+    CURRENT_PROJECT_VERSION: "2"
     ENABLE_HARDENED_RUNTIME: NO
     DEAD_CODE_STRIPPING: YES
 targets:
@@ -80,3 +80,6 @@ targets:
         PRODUCT_NAME: papyr-mcp
         PRODUCT_BUNDLE_IDENTIFIER: io.github.ape97.papyr-mcp
         SKIP_INSTALL: YES
+        # The tool reports its version from the Info.plist, so that goes into the binary itself.
+        GENERATE_INFOPLIST_FILE: YES
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES

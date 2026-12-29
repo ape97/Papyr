@@ -7,14 +7,17 @@
 //   swift scripts/compose.swift --stills <stillsDir> <outDir> <icon.png> <light|dark>
 //     composes every <stillsDir>/*.png at 2x on a desktop sized to the window, and hero.png (the edit-text window on the
 //     full 1280 x 800 pt desktop) when edit-text.png exists.
+//   swift scripts/compose.swift --panel <mcpDir> <outDir> <icon.png> <light|dark>
+//     writes <outDir>/mcp.png: a plain terminal-like window with the calls and results in mcpDir/transcript.json
+//     (scripts/mcp_panel.py) and the rendered page in mcpDir/page.png.
 // The wallpaper colours are sampled from the app icon (light: lighter, dark: darker). Menu bar 37 pt, measured on macOS 27.
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
 let args = CommandLine.arguments
-guard args.count >= 5, ["--frames", "--stills"].contains(args[1]) else {
-    FileHandle.standardError.write(Data("usage: compose.swift --frames sceneDir outDir icon.png | --stills stillsDir outDir icon.png light|dark\n".utf8)); exit(2)
+guard args.count >= 5, ["--frames", "--stills", "--panel"].contains(args[1]) else {
+    FileHandle.standardError.write(Data("usage: compose.swift --frames sceneDir outDir icon.png | --stills stillsDir outDir icon.png light|dark | --panel mcpDir outDir icon.png light|dark\n".utf8)); exit(2)
 }
 let mode = args[1], inDir = args[2], outDir = args[3], iconPath = args[4]
 let barHeight: CGFloat = 37, margin: CGFloat = 48, edge: CGFloat = 12, spacing: CGFloat = 20
@@ -292,4 +295,71 @@ func composeStills(dark: Bool) {
     }
 }
 
-if mode == "--frames" { composeFrames() } else { composeStills(dark: args.count > 5 && args[5] == "dark") }
+// MARK: MCP panel
+
+/// The transcript of a real papyr-mcp run as a neutral terminal-like window. Results are cut to the telling fields.
+func composePanel(dark: Bool) {
+    guard let data = FileManager.default.contents(atPath: "\(inDir)/transcript.json"),
+          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let request = json["request"] as? String, let steps = json["steps"] as? [[String: Any]] else { fail("no transcript in \(inDir)") }
+    let page = load("\(inDir)/page.png")
+    let ink = dark ? NSColor(white: 0.92, alpha: 1) : NSColor(white: 0.12, alpha: 1), faint = ink.withAlphaComponent(0.55)
+    let accent = dark ? NSColor(srgbRed: 0.55, green: 0.75, blue: 1, alpha: 1) : NSColor(srgbRed: 0.05, green: 0.34, blue: 0.75, alpha: 1)
+    func value(_ v: Any) -> String {
+        if let s = v as? String { return "\"\(s)\"" }
+        if let n = v as? NSNumber { return CFGetTypeID(n) == CFBooleanGetTypeID() ? (n.boolValue ? "true" : "false") : n.stringValue }
+        return "[" + ((v as? [Any]) ?? []).map(value).joined(separator: ", ") + "]"
+    }
+    func fields(_ d: [String: Any], _ keys: [String]) -> String { keys.compactMap { k in d[k].map { "\(k): \(value($0))" } }.joined(separator: "   ") }
+    var rows: [(String, NSColor, NSFont.Weight, CGFloat)] = [("Example request", faint, .regular, 0), (request, ink, .semibold, 0)]
+    for step in steps {
+        guard let tool = step["tool"] as? String, let a = step["args"] as? [String: Any], let r = step["result"] as? [String: Any] else { fail("bad step") }
+        rows.append((tool, accent, .bold, 14))
+        rows.append((fields(a, ["path", "query", "page", "dpi", "crop"]), faint, .regular, 0))
+        var shown = fields(r, ["output", "count", "areas", "verified_gone", "metadata_cleared"])
+        if let first = (r["matches"] as? [[String: Any]])?.first { shown += "   " + fields(first, ["page", "text"]) }
+        if !shown.isEmpty { rows.append(("\u{2192} " + shown, ink, .regular, 0)) }
+    }
+    rows.append(("\u{2192} image of the saved copy:", ink, .regular, 0))
+
+    let pad: CGFloat = 28, title: CGFloat = 38, line: CGFloat = 20
+    let pageSize = CGSize(width: CGFloat(page.width) / 2, height: CGFloat(page.height) / 2)
+    let window = CGSize(width: 860, height: title + 18 + rows.reduce(0) { $0 + line + $1.3 } + 10 + pageSize.height + 44)
+    outputScale = 2
+    let width = window.width + 2 * margin, height = window.height + 2 * margin
+    let ctx = canvas(width: width, height: height)
+    wallpaper(ctx, width: width, height: height, dark: dark)
+    let r = CGRect(x: margin, y: margin, width: window.width, height: window.height)
+    let shape = CGPath(roundedRect: r, cornerWidth: 12, cornerHeight: 12, transform: nil)
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -20 * outputScale), blur: 50 * outputScale, color: CGColor(gray: 0, alpha: dark ? 0.6 : 0.3))
+    ctx.addPath(shape); ctx.setFillColor(CGColor(gray: dark ? 0.11 : 0.985, alpha: 1)); ctx.fillPath()
+    ctx.restoreGState()
+    for (i, c) in [(1.0, 0.37, 0.34), (1.0, 0.74, 0.18), (0.16, 0.79, 0.25)].enumerated() {
+        ctx.setFillColor(CGColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1))
+        ctx.fillEllipse(in: CGRect(x: r.minX + 14 + 20 * CGFloat(i), y: r.minY + 13, width: 12, height: 12))
+    }
+    func text(_ s: String, _ color: NSColor, _ weight: NSFont.Weight, x: CGFloat, y: CGFloat, size: CGFloat = 12.5) {
+        let t = NSAttributedString(string: s, attributes: [.font: NSFont.monospacedSystemFont(ofSize: size, weight: weight), .foregroundColor: color])
+        guard x + t.size().width <= r.maxX - 12 else { fail("line too long for the panel: \(s)") }
+        t.draw(at: NSPoint(x: x, y: y))
+    }
+    text("AI client \u{2192} papyr-mcp", faint, .medium, x: r.minX + 90, y: r.minY + 11)
+    var y = r.minY + title + 18
+    for row in rows {
+        y += row.3
+        text(row.0, row.1, row.2, x: r.minX + pad, y: y)
+        y += line
+    }
+    let at = CGRect(x: r.minX + pad, y: y + 10, width: pageSize.width, height: pageSize.height)
+    ctx.saveGState(); ctx.translateBy(x: 0, y: at.maxY); ctx.scaleBy(x: 1, y: -1)
+    ctx.draw(page, in: CGRect(x: at.minX, y: 0, width: at.width, height: at.height)); ctx.restoreGState()
+    ctx.setStrokeColor(CGColor(gray: 0.5, alpha: 0.5)); ctx.stroke(at)
+    text("Real calls and results of papyr-mcp, shortened.", faint, .regular, x: r.minX + pad, y: at.maxY + 14, size: 11)
+    write(ctx, to: "\(outDir)/mcp.png")
+    print("\(outDir)/mcp.png")
+}
+
+if mode == "--frames" { composeFrames() }
+else if mode == "--panel" { composePanel(dark: args.count > 5 && args[5] == "dark") }
+else { composeStills(dark: args.count > 5 && args[5] == "dark") }

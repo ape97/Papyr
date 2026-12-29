@@ -39,10 +39,35 @@ Click a line to pick it; Papyr detects its font, size and colour. Double-click t
 ### Mark an area and move it
 
 <p align="center">
-  <img src="docs/gifs/move-area.gif" alt="Dragging a box around a chart and moving it to another place on the page" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/move-area-dark.gif">
+    <img src="docs/gifs/move-area.gif" alt="Dragging a box around a chart and moving it to another place on the page" width="720">
+  </picture>
 </p>
 
 Pick **Move Area**, drag a box around text, a picture or a chart, then drag it where it belongs. Resize by the corner, Option-drag to copy, Undo as always. The moved area becomes a picture; the original stays under a patch until you redact it.
+
+### Highlight, draw and add notes
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/annotate-dark.gif">
+    <img src="docs/gifs/annotate.gif" alt="Highlighting and underlining text, circling a total, drawing an arrow and adding a note" width="720">
+  </picture>
+</p>
+
+Highlight, underline or strike through text, draw freehand, add shapes and arrows, and pin a note to the page. Undo works as always.
+
+### Fill in forms
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/forms-dark.gif">
+    <img src="docs/gifs/forms.gif" alt="Filling a form: a suggestion for the name field, filling recognised fields from your details, typing a quantity" width="720">
+  </picture>
+</p>
+
+Click a field and type; Fill Form (F) finds the places to fill in and suggests your own details, which you can also apply to all recognised fields in one step.
 
 ### Page tools
 
@@ -58,10 +83,24 @@ One **Tools** button (⇧⌘T) opens a calm grid. Every tool shows a live previe
 
 Honest limits: Fill and Halve only hide what is cut away (Redact removes it for real). Grayscale, black-and-white and invert turn pages into pictures (search keeps working through an invisible text layer).
 
+### Crop
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/crop-dark.gif">
+    <img src="docs/gifs/crop.gif" alt="Dragging a box to crop a page, then undoing it" width="720">
+  </picture>
+</p>
+
+Drag a box around the part to keep, on one page or on all pages. Cropping only hides the rest; use redaction to remove content for good.
+
 ### True redaction
 
 <p align="center">
-  <img src="docs/gifs/redact-save.gif" alt="Marking an amount, moving the mark, saving a copy; the text is gone" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/redact-save-dark.gif">
+    <img src="docs/gifs/redact-save.gif" alt="Marking an amount, moving the mark, saving a copy; the text is gone" width="720">
+  </picture>
 </p>
 
 Drag over the text that must disappear (or draw a box; Option always draws one) and save. The marked areas are burned into the page and the text layer is rebuilt without them, so the covered text is gone from the file, not just hidden.
@@ -69,7 +108,10 @@ Drag over the text that must disappear (or draw a box; Option always draws one) 
 ### Scans search themselves
 
 <p align="center">
-  <img src="docs/gifs/auto-ocr.gif" alt="A scanned receipt is recognised in the background, then searched" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/auto-ocr-dark.gif">
+    <img src="docs/gifs/auto-ocr.gif" alt="A scanned receipt is recognised in the background, then searched" width="720">
+  </picture>
 </p>
 
 Pages without text are recognised in the background as soon as a file opens. You keep working; search simply starts to find the words.
@@ -77,7 +119,10 @@ Pages without text are recognised in the background as soon as a file opens. You
 ### Open, scroll, search
 
 <p align="center">
-  <img src="docs/gifs/open-scroll.gif" alt="Opening a PDF, scrolling and searching" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/open-scroll-dark.gif">
+    <img src="docs/gifs/open-scroll.gif" alt="Opening a PDF, scrolling and searching" width="720">
+  </picture>
 </p>
 
 ### Pages
@@ -109,7 +154,10 @@ Limit: the page reaches the iPhone over plain HTTP in your local network. The si
 ### Protect and document info
 
 <p align="center">
-  <img src="docs/gifs/protect.gif" alt="Protect sheet with AES-256 password, then Document Info" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/protect-dark.gif">
+    <img src="docs/gifs/protect.gif" alt="Protect sheet with AES-256 password, then Document Info" width="720">
+  </picture>
 </p>
 
 Save with an AES-256 password, and edit or strip title, author, keywords and hidden metadata.
@@ -117,8 +165,14 @@ Save with an AES-256 password, and edit or strip title, author, keywords and hid
 ### PDF Library and writing new documents
 
 <p align="center">
-  <img src="docs/gifs/library.gif" alt="PDF Library window with recent files, folders and a sortable list" width="49%">
-  <img src="docs/gifs/compose.gif" alt="Writing a letter in a new document" width="49%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/library-dark.gif">
+    <img src="docs/gifs/library.gif" alt="PDF Library window with recent files, folders and a sortable list" width="49%">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/compose-dark.gif">
+    <img src="docs/gifs/compose.gif" alt="Writing a letter in a new document" width="49%">
+  </picture>
 </p>
 
 The library lists every PDF on the Mac from Spotlight's index. **New Document** opens an empty page to write on: text flows from page to page and
@@ -210,6 +264,13 @@ Limits: the original text **stays in the file** under the patch (copy, search an
 `papyr-mcp` is a local [Model Context Protocol](https://modelcontextprotocol.io) server: it lets an AI assistant work
 on PDFs on your Mac with the same engine as the app. It runs on your machine, opens no window and no network
 connection of its own.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/mcp.png">
+    <img src="docs/screenshots/light/mcp.png" alt="An example request and the real papyr-mcp calls: search, redact, search again with no matches, and the saved page with the number blacked out" width="720">
+  </picture>
+</p>
 
 **Install**: it is part of the [download](#installation), so only register it:
 
