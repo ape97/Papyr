@@ -9,12 +9,25 @@ import PDFKit
 enum OutlineWriter {
     /// Bytes of `doc` with its current outline. Same as `dataRepresentation(options:)` when nothing is lost.
     static func data(_ doc: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:]) -> Data? {
-        guard let data = options.isEmpty ? doc.dataRepresentation() : doc.dataRepresentation(options: options) else { return nil }
+        guard var data = options.isEmpty ? doc.dataRepresentation() : doc.dataRepresentation(options: options) else { return nil }
+        if options.isEmpty { data = keepingAttributes(of: doc, in: data) }
         let want = signature(doc)
         guard let written = PDFDocument(data: data), !written.isLocked, signature(written) != want else { return data }
         guard let patched = append(doc, to: data), let back = PDFDocument(data: patched) else { return data }
         if let clean = back.dataRepresentation(), let check = PDFDocument(data: clean), signature(check) == want { return clean }
         return signature(back) == want ? patched : data
+    }
+
+    /// PDFKit drops newly set title, author … when the loaded file had no Info dictionary. Its own output has one, so a
+    /// second pass keeps them.
+    private static func keepingAttributes(of doc: PDFDocument, in data: Data) -> Data {
+        let keys: [PDFDocumentAttribute] = [.titleAttribute, .authorAttribute, .subjectAttribute, .keywordsAttribute, .creatorAttribute]
+        let wanted = doc.documentAttributes ?? [:]
+        let set = keys.filter { wanted[$0] != nil }
+        guard !set.isEmpty, let written = PDFDocument(data: data), !written.isLocked,
+              set.contains(where: { written.documentAttributes?[$0] == nil }) else { return data }
+        written.documentAttributes = wanted
+        return written.dataRepresentation() ?? data
     }
 
     /// Depth-first (level, title, page index, open, url) of the outline; empty without one.

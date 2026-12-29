@@ -372,6 +372,10 @@ enum SelfTestForms {
         let next = view.subviews.compactMap { $0 as? InlineEditor }.first
         check(next != nil && next !== editor, "forms: Tab goes to the next field")
         next?.string = "Probe"
+        ws.file.markSaved()
+        var stopped = false
+        do { _ = try UpdateDocuments.lastLook([ws]) } catch { stopped = (error as? UpdateInstaller.Failure) == .unsavedChanges }
+        check(stopped && ws.file.isDirty, "forms: text still being typed stops an update")
         ws.canvas?.commitEditor()
         check(p.annotations.contains { $0.contents == "Probe" } && view.subviews.allSatisfy { !($0 is InlineEditor) }, "forms: commit closes the editor")
         _ = ws.forms.click(CGPoint(x: first.rect.midX, y: first.rect.midY), on: p)

@@ -1,10 +1,11 @@
 import SwiftUI
 import PDFKit
 
-@main
 struct PapyrApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @FocusedValue(\.workspace) private var ws
+
+    init() { UpdateCheck.handleCommandLine() }
 
     var body: some Scene {
         Window("Welcome", id: "welcome") { WelcomeView() }
@@ -66,6 +67,7 @@ struct PapyrApp: App {
                 WelcomeCommand()
             }
             CommandGroup(after: .appInfo) {
+                UpdateCommand()
                 Button("Make Papyr the Default PDF App") { Actions.makeDefaultPDFApp(ws) }
             }
         }
@@ -103,8 +105,20 @@ struct LibraryCommand: View {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let dirty = MainActor.assumeIsolated { Workspace.registry.allObjects.first { w in w.dirty } }
-        guard let ws = dirty else { return .terminateNow }
+        let dirty = MainActor.assumeIsolated {
+            for ws in Workspace.registry.allObjects {   // text still being typed becomes an edit first
+                ws.canvas?.commitEditor()
+                ws.window?.makeFirstResponder(nil)
+            }
+            return Workspace.registry.allObjects.first { w in w.dirty && w.discardedAt != w.file.changeCount }
+        }
+        guard let ws = dirty else {
+            // "Don't Save" before an update takes effect now: drafts of thrown away documents are not offered again.
+            MainActor.assumeIsolated {
+                for ws in Workspace.registry.allObjects where ws.file.isDirty && ws.discardedAt == ws.file.changeCount { ws.file.markSaved() }
+            }
+            return .terminateNow
+        }
         MainActor.assumeIsolated {
             ws.window?.makeKeyAndOrderFront(nil)
             ws.quitAfterSave = true
@@ -124,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated { DragOut.cleanup() }
         if ProcessInfo.processInfo.environment["PAPYR_SELFTEST"] != nil { SelfTest.run() }
         MainActor.assumeIsolated { Demo.start() }
+        MainActor.assumeIsolated { UpdateCheck.shared.start() }
         // Once a document window shows up the start screen has done its job.
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main) { note in
             guard let win = note.object as? NSWindow, NSDocumentController.shared.document(for: win) != nil else { return }

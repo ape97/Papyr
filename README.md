@@ -28,7 +28,10 @@ Swift and SwiftUI on PDFKit, Vision and Core Graphics. No web view, no account, 
 ### Edit the text that is already there
 
 <p align="center">
-  <img src="docs/gifs/edit-text.gif" alt="Clicking a line shows its font, retyping it, dragging another line" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/edit-text-dark.gif">
+    <img src="docs/gifs/edit-text.gif" alt="Clicking a line shows its font, retyping it, dragging another line" width="720">
+  </picture>
 </p>
 
 Click a line to pick it; Papyr detects its font, size and colour. Double-click to retype it in the same font on the same baseline, drag it to move it, Option-drag to copy it.
@@ -80,7 +83,10 @@ Pages without text are recognised in the background as soon as a file opens. You
 ### Pages
 
 <p align="center">
-  <img src="docs/gifs/pages.gif" alt="Reordering, rotating, deleting and inserting pages in the sidebar" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/pages-dark.gif">
+    <img src="docs/gifs/pages.gif" alt="Reordering, rotating, deleting and inserting pages in the sidebar" width="720">
+  </picture>
 </p>
 
 Reorder by drag, rotate, delete, duplicate, insert pages from other files, and drag pages out into Finder or Mail as a new PDF.
@@ -88,7 +94,10 @@ Reorder by drag, rotate, delete, duplicate, insert pages from other files, and d
 ### Sign
 
 <p align="center">
-  <img src="docs/gifs/sign.gif" alt="Placing a saved signature and today's date" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/gifs/sign-dark.gif">
+    <img src="docs/gifs/sign.gif" alt="Placing a saved signature and today's date" width="720">
+  </picture>
 </p>
 
 Draw, type or import a signature once; place it with a click. The Date button writes today's date in the page's font.
@@ -198,11 +207,58 @@ Limits: the original text **stays in the file** under the patch (copy, search an
 
 ## For AI agents (MCP)
 
-`papyr-mcp` is a local [MCP](https://modelcontextprotocol.io) server with 54 PDF tools (read, search, render, OCR,
-pages, page size, stamps, split, compare, bookmarks, colours, annotate, sign, forms, text edit, area move, true
-redaction, AES-256 protection, conversion). Build it with
-`scripts/build-mcp.sh`, then `claude mcp add papyr -- /path/to/papyr-mcp`. Inputs are never modified. Details:
-[docs/MCP.md](docs/MCP.md).
+`papyr-mcp` is a local [Model Context Protocol](https://modelcontextprotocol.io) server: it lets an AI assistant work
+on PDFs on your Mac with the same engine as the app. It runs on your machine, opens no window and no network
+connection of its own.
+
+**Install**: it is part of the [download](#installation), so only register it:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Papyr.app    # once: the download is not notarized
+
+claude mcp add --scope user papyr -- /Applications/Papyr.app/Contents/Helpers/papyr-mcp    # Claude Code
+codex mcp add papyr -- /Applications/Papyr.app/Contents/Helpers/papyr-mcp                  # Codex
+```
+
+Claude Desktop (`claude_desktop_config.json`) and most other clients:
+
+```json
+{ "mcpServers": { "papyr": { "command": "/Applications/Papyr.app/Contents/Helpers/papyr-mcp" } } }
+```
+
+**Skills** (optional step-by-step guides that help smaller models), from [skills/](skills). Run in a clone of this repository:
+
+```sh
+mkdir -p ~/.claude/skills && cp -R skills/* ~/.claude/skills/    # Claude Code
+mkdir -p ~/.agents/skills && cp -R skills/* ~/.agents/skills/    # Codex
+```
+
+**The 54 tools**
+
+| Group | Tools | What they do |
+|---|---|---|
+| Read | `pdf_info` `pdf_get_text` `pdf_search` `pdf_render_page` `text_list_lines` `compare_pages` `form_list` `metadata_get` `signature_list` `library_search` | facts about a file, text (with OCR), search with positions, page pictures, form fields, find PDFs |
+| Pages and files | `pages_rotate` `pages_delete` `pages_move` `pages_extract` `pages_insert` `pages_merge` `pages_crop` `pages_split` `pdf_split` | rotate, delete, reorder, extract, insert, combine, crop, split |
+| Layout and print | `pages_resize` `pdf_page_sizes` `pages_stamp` `pdf_watermark` `pages_nup` `pages_booklet` `pages_halve` `pages_remove_blank` `pdf_extract_images` | paper size, page numbers, watermark, several pages per sheet, booklet, blank pages, pictures out |
+| Compare, bookmarks, scans, colours | `pdf_compare` `outline_get` `outline_set` `outline_generate` `pages_deskew` `pdf_colors` `pdf_rasterize` `pdf_flatten` `pdf_overlay` `pages_poster` | differences between versions, bookmarks, straighten scans, grayscale, flatten, letterhead, poster |
+| Editing | `annotate_add` `image_add` `signature_add` `form_fill` `text_replace` `text_move` `region_move` `redact` `pdf_ocr` `protect` `unprotect` `metadata_strip` `metadata_set` `export_images` `reduce_size` `convert_to_pdf` | annotate, sign, fill, edit and move text, redact, OCR, password, properties, export, shrink, convert |
+
+**Limits and permissions**
+
+- Input files are never changed; results go to a new file, and nothing is overwritten without `overwrite: true`.
+- Only `redact` removes content for good. Text edits and crops cover it.
+- Signatures are pictures, not certificate signatures. Input files up to 512 MB.
+- The server runs with your user account and can read what the client app may read. The tools are marked read-only or
+  destructive, so your client can ask you before a call.
+
+**Things to ask**
+
+- "Fill the form ~/Downloads/form.pdf with the name Alex Sample and tick the box."
+- "Make these scans searchable and tell me which one is the invoice."
+- "Compare contract.pdf with contract-v2.pdf and list what changed."
+- "Black out every account number, then check that none is left."
+
+Parameters of every tool, client setup, troubleshooting: [docs/MCP.md](docs/MCP.md).
 
 ## Performance
 
@@ -231,40 +287,48 @@ Measured by `scripts/bench.sh` on a Mac16,8 (Apple M4 Pro, 24 GB), macOS 27.0.1,
 
 <table>
 <tr>
-<td align="center"><img src="docs/screenshots/light/welcome.png" width="400"><br>Welcome window: open, write, recent files</td>
-<td align="center"><img src="docs/screenshots/dark/welcome.png" width="400"><br>Welcome window (dark)</td>
+<td align="center"><img alt="Welcome window: open, write, recent files" src="docs/screenshots/light/welcome.png" width="400"><br>Welcome window: open, write, recent files</td>
+<td align="center"><img alt="Welcome window (dark)" src="docs/screenshots/dark/welcome.png" width="400"><br>Welcome window (dark)</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/light/redact.png" width="400"><br>Redaction marks before saving</td>
-<td align="center"><img src="docs/screenshots/dark/redact.png" width="400"><br>Redaction marks (dark)</td>
+<td align="center"><img alt="Search with highlighted matches" src="docs/screenshots/light/document.png" width="400"><br>Search with highlighted matches</td>
+<td align="center"><img alt="Search with highlighted matches (dark)" src="docs/screenshots/dark/document.png" width="400"><br>Search with highlighted matches (dark)</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/light/save-sheet.png" width="400"><br>Save asks once: overwrite, copy next to it, or copy elsewhere</td>
-<td align="center"><img src="docs/screenshots/dark/save-sheet.png" width="400"><br>Save sheet (dark)</td>
+<td align="center"><img alt="A picked line with its detected font" src="docs/screenshots/light/edit-text.png" width="400"><br>A picked line with its detected font</td>
+<td align="center"><img alt="A picked line with its detected font (dark)" src="docs/screenshots/dark/edit-text.png" width="400"><br>A picked line with its detected font (dark)</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/light/tools-grid.png" width="400"><br>Tools: the page tools in one grid</td>
-<td align="center"><img src="docs/screenshots/dark/tools-grid.png" width="400"><br>Tools (dark)</td>
+<td align="center"><img alt="Redaction marks before saving" src="docs/screenshots/light/redact.png" width="400"><br>Redaction marks before saving</td>
+<td align="center"><img alt="Redaction marks (dark)" src="docs/screenshots/dark/redact.png" width="400"><br>Redaction marks (dark)</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/light/page-size.png" width="400"><br>Page Size: detected sizes, preview, Apply</td>
-<td align="center"><img src="docs/screenshots/dark/page-size.png" width="400"><br>Page Size (dark)</td>
+<td align="center"><img alt="Save asks once: overwrite, copy next to it, or copy elsewhere" src="docs/screenshots/light/save-sheet.png" width="400"><br>Save asks once: overwrite, copy next to it, or copy elsewhere</td>
+<td align="center"><img alt="Save sheet (dark)" src="docs/screenshots/dark/save-sheet.png" width="400"><br>Save sheet (dark)</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/light/library.png" width="400"><br>PDF Library</td>
-<td align="center"><img src="docs/screenshots/dark/library.png" width="400"><br>PDF Library (dark)</td>
+<td align="center"><img alt="Tools: the page tools in one grid" src="docs/screenshots/light/tools-grid.png" width="400"><br>Tools: the page tools in one grid</td>
+<td align="center"><img alt="Tools (dark)" src="docs/screenshots/dark/tools-grid.png" width="400"><br>Tools (dark)</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/light/composer.png" width="400"><br>Write a document</td>
-<td align="center"><img src="docs/screenshots/dark/composer.png" width="400"><br>Write a document (dark)</td>
+<td align="center"><img alt="Page Size: detected sizes, preview, Apply" src="docs/screenshots/light/page-size.png" width="400"><br>Page Size: detected sizes, preview, Apply</td>
+<td align="center"><img alt="Page Size (dark)" src="docs/screenshots/dark/page-size.png" width="400"><br>Page Size (dark)</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/light/protect.png" width="400"><br>Protect with an AES-256 password</td>
-<td align="center"><img src="docs/screenshots/dark/protect.png" width="400"><br>Protect (dark)</td>
+<td align="center"><img alt="PDF Library" src="docs/screenshots/light/library.png" width="400"><br>PDF Library</td>
+<td align="center"><img alt="PDF Library (dark)" src="docs/screenshots/dark/library.png" width="400"><br>PDF Library (dark)</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/light/document-info.png" width="400"><br>Document Info and metadata</td>
-<td align="center"><img src="docs/screenshots/dark/document-info.png" width="400"><br>Document Info (dark)</td>
+<td align="center"><img alt="Write a document" src="docs/screenshots/light/composer.png" width="400"><br>Write a document</td>
+<td align="center"><img alt="Write a document (dark)" src="docs/screenshots/dark/composer.png" width="400"><br>Write a document (dark)</td>
+</tr>
+<tr>
+<td align="center"><img alt="Protect with an AES-256 password" src="docs/screenshots/light/protect.png" width="400"><br>Protect with an AES-256 password</td>
+<td align="center"><img alt="Protect (dark)" src="docs/screenshots/dark/protect.png" width="400"><br>Protect (dark)</td>
+</tr>
+<tr>
+<td align="center"><img alt="Document Info and metadata" src="docs/screenshots/light/document-info.png" width="400"><br>Document Info and metadata</td>
+<td align="center"><img alt="Document Info (dark)" src="docs/screenshots/dark/document-info.png" width="400"><br>Document Info (dark)</td>
 </tr>
 </table>
 
@@ -274,10 +338,26 @@ Measured by `scripts/bench.sh` on a Mac16,8 (Apple M4 Pro, 24 GB), macOS 27.0.1,
 
 ## Installation
 
-Papyr is not published as a download yet; it lives in a private repository. Build it from source (below) and move
-**Papyr.app** from the build folder to `/Applications`. Builds are ad-hoc signed and not notarized, so macOS blocks the first
-launch: open **System Settings → Privacy & Security** and click **Open Anyway**, or in Terminal:
-`xattr -dr com.apple.quarantine /Applications/Papyr.app`. To uninstall, quit Papyr and move it to the Trash.
+1. Download `Papyr-<version>.zip` from the [latest release](../../releases/latest) and unzip it.
+2. Move **Papyr.app** to `/Applications`.
+3. The app is ad-hoc signed and not notarized, so macOS blocks the first launch: open **System Settings → Privacy &
+   Security** and click **Open Anyway**, or in Terminal: `xattr -dr com.apple.quarantine /Applications/Papyr.app`.
+
+To uninstall, quit Papyr and move it to the Trash.
+
+## Updates
+
+<p align="center">
+  <img src="docs/screenshots/light/update.png" alt="Update settings with Install, Release Notes and Skip" width="360">
+  <img src="docs/screenshots/dark/update.png" alt="Update settings (dark)" width="360">
+</p>
+
+Off by default. With **Settings → Updates → Check for updates** on, Papyr asks GitHub for the latest release at most once
+a day; nothing else is sent. **Check for Updates…** in the Papyr menu checks at any time. A new version shows a small
+notice with **Install**, **Release Notes** and **Skip**; nothing is installed until you press **Install**. Papyr then
+asks about unsaved documents (Cancel stops the update), checks the download, replaces itself, restarts and reopens your
+documents. The download includes `papyr-mcp` at `Papyr.app/Contents/Helpers/papyr-mcp`; register that path and it is
+updated with the app.
 
 ## Usage
 
@@ -292,10 +372,10 @@ launch: open **System Settings → Privacy & Security** and click **Open Anyway*
 Requires macOS 26 or later, Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```sh
-git clone git@github.com:ape97/Papyr.git && cd Papyr
+git clone https://github.com/ape97/Papyr.git && cd Papyr
 ./scripts/check.sh    # warning-free build + headless self-test + MCP test -> RESULT: GREEN
-./scripts/media.sh    # regenerates the README animations and screenshots (needs ffmpeg)
-./scripts/bench.sh    # measures the numbers above, writes docs/BENCH.md
+PAPYR_ONSCREEN=1 ./scripts/media.sh   # README animations and screenshots (needs ffmpeg; takes over the screen)
+PAPYR_ONSCREEN=1 ./scripts/bench.sh   # measures the numbers above, writes docs/BENCH.md (opens windows)
 ```
 
 The app ends up in `build/dd.noindex/Build/Products/Release/Papyr.app`. Layout, scripts, environment switches, signing and
@@ -321,7 +401,7 @@ testing against real PDFs are described in [docs/DEVELOPMENT.md](docs/DEVELOPMEN
 - **Local Network**: only while the iPhone signature panel is open.
 - **Screen Recording**: only the developer scripts (`scripts/media.sh`) need it, not the app.
 
-Everything stays on your Mac. The app makes no network requests and sends no telemetry. The one exception to staying off the network is a short-lived local server for signing on an iPhone: it runs only while the iPhone panel is open (at most five minutes, one signature). Imported HTML is made self-contained first, so its remote images, stylesheets and frames are never fetched.
+Everything stays on your Mac. Papyr sends no telemetry and uses the network in two cases only. **Updates**: a request to GitHub for the latest release, when you turned the daily check on (it is off by default) or choose **Check for Updates…**, and the download after you click **Install**. **Signing on an iPhone**: a short-lived local server that runs only while the iPhone panel is open (at most five minutes, one signature). Imported HTML is made self-contained first, so its remote images, stylesheets and frames are never fetched.
 The only stored data are your settings (user defaults) and the saved signatures, the details you entered for Fill Form (readable only by your user account), the library's list and a draft of every new document not saved yet (its text and placed objects, readable only by your user account) in `~/Library/Application Support/Papyr`.
 
 ## AI-assisted development
@@ -329,7 +409,7 @@ The only stored data are your settings (user defaults) and the saved signatures,
 Papyr was built with the help of an AI coding assistant: code, comments, documentation and the demo pipeline for the README media were
 written in collaboration with AI. Every change is built and checked with `scripts/check.sh` (warning-free build, headless
 self-test of formats, editing, redaction, encryption, OCR and metadata, MCP test, pass over real-world PDFs), and the app is
-in daily use on the maintainer's Mac.
+in daily use on the maintainer's Mac. Issues and pull requests are welcome.
 
 ## License
 

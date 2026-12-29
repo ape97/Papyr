@@ -8,30 +8,107 @@ connections of its own and never opens a window (see Safety model for HTML/EPUB)
 
 ## Install
 
-```sh
-scripts/build-mcp.sh            # builds and prints the path of the binary, e.g. /…/Papyr/build/dd.noindex/Build/Products/Release/papyr-mcp
+### 1. Get the server
+
+The [download](https://github.com/ape97/Papyr/releases/latest) already contains it. With Papyr in Applications its path is
+
+```
+/Applications/Papyr.app/Contents/Helpers/papyr-mcp
 ```
 
-Copy the binary anywhere you like (for example `~/.local/bin/papyr-mcp`); it has no other files.
+and it is updated together with the app. Papyr itself does not have to be running. The download is
+not notarized; if macOS blocks the server, run `xattr -dr com.apple.quarantine /Applications/Papyr.app` once.
 
-**Claude Code**
+To build it yourself instead (macOS 26 or later, Xcode 26 and XcodeGen, `brew install xcodegen`):
 
 ```sh
-claude mcp add papyr -- /absolute/path/to/papyr-mcp
+git clone https://github.com/ape97/Papyr.git && cd Papyr
+mkdir -p ~/.local/bin
+cp "$(scripts/build-mcp.sh)" ~/.local/bin/papyr-mcp    # the script builds and prints the path of the binary
 ```
 
-**Claude Desktop** – add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
+The binary has no other files. Clients need its **absolute** path; replace the path below if you built it yourself.
+
+### 2. Add it to your client
+
+**Claude Code** (`--scope user` makes it available in every project)
+
+```sh
+claude mcp add --scope user papyr -- /Applications/Papyr.app/Contents/Helpers/papyr-mcp
+```
+
+**Claude Desktop**: in Settings, Developer, "Edit Config" (the file is
+`~/Library/Application Support/Claude/claude_desktop_config.json`), add the server, then quit and reopen the app:
 
 ```json
 {
   "mcpServers": {
-    "papyr": { "command": "/absolute/path/to/papyr-mcp" }
+    "papyr": { "command": "/Applications/Papyr.app/Contents/Helpers/papyr-mcp" }
   }
 }
 ```
 
-Protocol: stdio, newline-delimited JSON-RPC 2.0, MCP `2025-06-18` (older clients get their own version echoed).
+**Codex**
+
+```sh
+codex mcp add papyr -- /Applications/Papyr.app/Contents/Helpers/papyr-mcp
+```
+
+or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.papyr]
+command = "/Applications/Papyr.app/Contents/Helpers/papyr-mcp"
+```
+
+**Any other MCP client**: register a local (stdio) server whose command is the binary, without arguments. Most
+clients use the `mcpServers` JSON shown above.
+
+### 3. Add the skills (optional)
+
+The server already sends short instructions and an example for every tool. The [skills](../skills) add step-by-step
+guides in the Agent Skills format, which helps smaller models. Run in the cloned repository:
+
+```sh
+mkdir -p ~/.claude/skills && cp -R skills/* ~/.claude/skills/    # Claude Code
+mkdir -p ~/.agents/skills && cp -R skills/* ~/.agents/skills/    # Codex
+```
+
+| Skill | Covers |
+|---|---|
+| [papyr](../skills/papyr/SKILL.md) | start here: which tool for which task, rules, passwords, properties |
+| [papyr-edit](../skills/papyr-edit/SKILL.md) | change text, annotate, fill forms, sign |
+| [papyr-redact](../skills/papyr-redact/SKILL.md) | remove secrets for good and verify |
+| [papyr-scans](../skills/papyr-scans/SKILL.md) | OCR, straighten, convert, export, shrink |
+| [papyr-pages](../skills/papyr-pages/SKILL.md) | combine, split, reorder, stamp, compare, bookmarks |
+
+## First 3 minutes
+
+Take any PDF whose path you know, then ask your assistant, one request after the other:
+
+1. "What is in ~/Documents/report.pdf?" It should call `pdf_info` and `pdf_get_text`.
+2. "Highlight the word Total on page 1." `annotate_add` writes `report (edited).pdf` beside the original.
+3. "Remove the name Jane Doe for good and prove that it is gone." `redact`, then `pdf_search` with count 0.
+
+The original file stays as it was after all three.
+
+## Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| The client does not list the tools | Use an absolute path to the binary and restart the client. Claude Desktop logs to `~/Library/Logs/Claude/` (`mcp.log`, `mcp-server-papyr.log`). |
+| Started in Terminal, nothing happens | That is normal: it waits for messages on standard input. End it with Ctrl-D. |
+| "Output already exists" | Pass another `output`, or `overwrite: true` if the old file may be replaced. |
+| The file is password-protected | Pass `password`. The assistant has to ask you for it. |
+| "No file at …" | Check the spelling; `library_search` finds PDFs that Spotlight has indexed. |
+| Files in Desktop, Documents or Downloads cannot be read | macOS controls this per app: allow the client app under System Settings, Privacy & Security, Files and Folders. |
+| A small model picks the wrong tool | Install the skills and name the file with its full path. |
+
+## Protocol
+
+stdio, newline-delimited JSON-RPC 2.0, MCP `2025-06-18` (older clients get their own version echoed).
 Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read` (`papyr://signatures`).
+The `initialize` answer carries usage instructions, and every tool description ends with an example call.
 
 ## Conventions
 
@@ -41,7 +118,8 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
   `pdf_info`, `pdf_search` and `text_list_lines`. A rect is `[x, y, width, height]`, a point `[x, y]`.
 - Colours: `#RRGGBB`, `#RRGGBBAA` (alpha = opacity) or `black, white, red, green, blue, yellow, orange, purple, gray`.
 - **Writing tools** take `output` and `overwrite`. Default output is a new file beside the input,
-  `<name> (edited).pdf` (some tools use a more telling suffix, e.g. `(redacted)`, `(protected)`). An existing file
+  `<name> (edited).pdf` (many tools use a more telling suffix, e.g. `(redacted)`, `(protected)`, `(unlocked)`, `(merged)`,
+  `(resized)`, `(numbered)`, `(OCR)`; `convert_to_pdf` writes `<name>.pdf`; each tool's `output` description names its own). An existing file
   is never replaced unless `overwrite: true`; `output` must end in `.pdf`. They return `{output, pages, bytes}` plus tool-specific fields.
 - Results are compact JSON in a text block (also sent as `structuredContent`); renders add a PNG image block.
 - Mistakes (wrong page, bad colour, unknown field, wrong password …) come back as `isError: true` with a message
@@ -150,7 +228,7 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
   and the result says so. `region_move` turns the area into a picture stamp (pending redaction marks burned in) over a
   one-colour paper patch, an approximation on photos or patterns.
 - **No author leaks.** Annotations are written without the macOS account name.
-- **Local only.** Papyr's code opens no network connections; Pages/Numbers/Keynote files are converted from their
+- **Local only.** The MCP server opens no network connections; Pages/Numbers/Keynote files are converted from their
   embedded preview, the apps are never launched. HTML and EPUB are rendered by the macOS system HTML importer;
   that blocking of remote resources (images, stylesheets) in untrusted HTML is not guaranteed by this server. Nothing but protocol is written to stdout; diagnostics go to stderr.
 - One request at a time, in order. Closing stdin ends the server cleanly.
@@ -199,4 +277,5 @@ Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `re
 ## Testing
 
 `scripts/test-mcp.sh` builds the tool, drives it over stdio with generated fixtures (and `build/corpus/*.pdf`
-when present) and prints `RESULT: GREEN` or `RED`. `scripts/check.sh` runs it as part of the full gate.
+when present) and prints `RESULT: GREEN` or `RED`. It also runs every example from the tool descriptions and the
+skills, and fails when a skill or this file names a tool or parameter that does not exist. `scripts/check.sh` runs it as part of the full gate.

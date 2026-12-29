@@ -14,7 +14,7 @@ struct PDFItem: Identifiable, Codable, Hashable {
     var lastUsedSort: Date { lastUsed ?? .distantPast }
     var addedSort: Date { added ?? modified }
 
-    /// Coarse location used by the library's folder list ("Downloads", "iCloud Drive" …).
+    /// Coarse location used by the library's folder list ("Downloads", "iCloud Drive", "Documents" …).
     var location: String {
         let home = NSHomeDirectory() + "/"
         guard path.hasPrefix(home) else { return "Other Volumes" }

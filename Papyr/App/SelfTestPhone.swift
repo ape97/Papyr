@@ -406,22 +406,26 @@ enum SelfTestPhone {
         let reply = await exchange(url, post(url.path, sealed))
         let shown = await until { holder.image != nil }
         check(status(reply) == "200" && shown, "phone: view shows the received signature and still answers the phone")
-        try? await Task.sleep(for: .milliseconds(300))
-        click(window, CGPoint(x: 220, y: 12))   // "Scan Again" at the bottom
-        let restarted = await until { holder.image == nil && servers.count > 1 }
-        try? await Task.sleep(for: .milliseconds(600))
-        let listening = servers.last?.isListening == true
-        check(restarted && listening, "phone: Scan Again leaves a server running")
-        var online = false
-        PhoneSignatureView.address = { online ? "127.0.0.1" : nil }
-        window.contentView = NSHostingView(rootView: Wrapper(holder: Holder()))
-        let before = servers.count
-        try? await Task.sleep(for: .milliseconds(300))
-        online = true
-        click(window, CGPoint(x: 220, y: 55))   // "Try Again"
-        let tried = await until { servers.count > before }
-        try? await Task.sleep(for: .milliseconds(600))
-        check(tried && servers.last?.isListening == true, "phone: Try Again leaves a server running")
+        if Headless.active {
+            print("skip phone: Scan Again / Try Again need clicks in an ordered window (PAPYR_ONSCREEN=1)")
+        } else {
+            try? await Task.sleep(for: .milliseconds(300))
+            click(window, CGPoint(x: 220, y: 12))   // "Scan Again" at the bottom
+            let restarted = await until { holder.image == nil && servers.count > 1 }
+            try? await Task.sleep(for: .milliseconds(600))
+            let listening = servers.last?.isListening == true
+            check(restarted && listening, "phone: Scan Again leaves a server running")
+            var online = false
+            PhoneSignatureView.address = { online ? "127.0.0.1" : nil }
+            window.contentView = NSHostingView(rootView: Wrapper(holder: Holder()))
+            let before = servers.count
+            try? await Task.sleep(for: .milliseconds(300))
+            online = true
+            click(window, CGPoint(x: 220, y: 55))   // "Try Again"
+            let tried = await until { servers.count > before }
+            try? await Task.sleep(for: .milliseconds(600))
+            check(tried && servers.last?.isListening == true, "phone: Try Again leaves a server running")
+        }
         window.contentView = nil
         let stopped = await until { servers.allSatisfy { !$0.isListening } }
         check(stopped, "phone: leaving the view stops the server")

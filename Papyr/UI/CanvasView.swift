@@ -569,7 +569,7 @@ final class CanvasView: PDFView {
 
     // MARK: Markup on a text selection
 
-    private func applyMarkup() {
+    func applyMarkup() {
         guard let ws = workspace, let file, let sel = currentSelection, !(sel.string ?? "").isEmpty else { return }
         let color = ws.markup == .highlight ? ws.color.withAlphaComponent(0.45) : ws.color
         let items = Annotate.markup(ws.markup.subtype, selection: sel, color: color)
@@ -619,13 +619,13 @@ final class CanvasView: PDFView {
         }
         if let images = NSPasteboard.general.readObjects(forClasses: [NSImage.self]) as? [NSImage], let img = images.first {
             placeImage(img)
-        } else { NSSound.beep() }
+        } else { Headless.beep() }
     }
 
     /// Text under a pending redaction mark never reaches the pasteboard.
     override func copy(_ sender: Any?) {
         if let sel = currentSelection, Redactor.covers(sel) {
-            NSSound.beep()
+            Headless.beep()
             workspace?.show(String(localized: "Text under a redaction mark can't be copied."))
             return
         }
@@ -634,7 +634,7 @@ final class CanvasView: PDFView {
 
     /// Cmd-P and the system Print item arrive here: print the burned-in copy, never the open document.
     override func printView(_ sender: Any?) {
-        if let ws = workspace { Actions.print(ws) } else { NSSound.beep() }
+        if let ws = workspace { Actions.print(ws) } else { Headless.beep() }
     }
 
     // MARK: Keys

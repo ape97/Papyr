@@ -38,7 +38,10 @@ struct ContentView: View {
                 PageChip(ws: ws).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(16)
                 if ws.hasForm && ws.tool == .browse { FormHint().frame(maxHeight: .infinity, alignment: .top).padding(.top, 12) }
                 if !ws.matches.isEmpty { matchBar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12) }
-                if let p = ws.ocrProgress { OCRChip(done: p.done, total: p.total).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(12).transition(.opacity) }
+                VStack(alignment: .trailing, spacing: 8) {
+                    if let p = ws.ocrProgress { OCRChip(done: p.done, total: p.total).transition(.opacity) }
+                    UpdateNotice()
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(12)
                 if let busy = ws.busy { busyOverlay(busy) }
                 if let toast = ws.toast {
                     Text(toast).padding(.horizontal, 16).padding(.vertical, 9).panelGlass(in: .capsule)

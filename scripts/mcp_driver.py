@@ -818,6 +818,10 @@ def main():
         print("corpus: %d files, %d ok, %d locked, %d errors, %.1fs total, slowest %.1fs" % (len(files), okc, locked, errs, time.time() - t0, worst))
         check(errs == 0, "corpus files readable via MCP", errs)
 
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.dont_write_bytecode = True
+    import mcp_skills
+    mcp_skills.run(sys.modules[__name__], c)
     code = c.close()
     check(code == 0, "stdin EOF -> clean exit 0", code)
     print("%d checks, %d failed" % (checks, fails))

@@ -299,7 +299,7 @@ final class FormFill: NSObject, NSTextViewDelegate {
         guard let new, !new.isEmpty, let (page, index) = editing, let f = fields(on: page)?[index] else { return true }
         let text = (textView.string as NSString).replacingCharacters(in: range, with: new)
         if Self.accepts(text, in: f) { return true }
-        NSSound.beep()
+        Headless.beep()
         return false
     }
 

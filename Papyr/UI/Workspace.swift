@@ -166,6 +166,17 @@ final class Workspace {
     var sizeHint: SizeMatch.Suggestion?
     var closeAfterSave = false
     var quitAfterSave = false
+    /// Set while an update waits for the Save sheet: receives whether to go on (see `UpdateDocuments`).
+    @ObservationIgnored var updateAnswer: ((Bool) -> Void)?
+    /// "Don't Save" before an update: `file.changeCount` at that moment. The edits stay until Papyr quits.
+    @ObservationIgnored var discardedAt: Int?
+    /// File the Save sheet wrote before an update: that one is reopened afterwards.
+    @ObservationIgnored var savedForUpdate: URL?
+    func answerUpdate(_ goOn: Bool) {
+        let answer = updateAnswer
+        updateAnswer = nil
+        answer?(goOn)
+    }
     var dirty = false
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored var closeGuard: AnyObject?

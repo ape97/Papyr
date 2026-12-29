@@ -84,7 +84,7 @@ final class MCPServer {
                 "protocolVersion": Self.knownProtocols.contains(asked) ? asked : Self.latestProtocol,
                 "capabilities": ["tools": ["listChanged": false], "resources": ["listChanged": false, "subscribe": false]],
                 "serverInfo": ["name": "papyr", "title": "Papyr PDF tools", "version": Self.version],
-                "instructions": Self.instructions,
+                "instructions": Guide.instructions,
             ]
         case "ping":
             return [:]
@@ -134,13 +134,6 @@ final class MCPServer {
         do { try output.write(contentsOf: data) } catch { exit(0) }   // client went away
     }
 
-    static let instructions = """
-        Papyr works on PDF files on this Mac. Pass absolute file paths. Pages are numbered from 1. Coordinates are PDF \
-        points in page space (origin bottom-left of the unrotated page, as reported by pdf_info, pdf_search and \
-        text_list_lines). Tools never modify their input: writing tools create a new file (default '<name> (edited).pdf' \
-        beside the input) and refuse to replace an existing file unless overwrite is true. Use pdf_render_page to look \
-        at a page, text_list_lines before text_replace/text_move, and redact (not text_replace) when content must be gone.
-        """
 }
 
 func isBool(_ v: Any) -> Bool {

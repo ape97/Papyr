@@ -324,7 +324,7 @@ enum LineTarget {
             let i = doc.index(for: page)
             guard let hit = try TextFinder.find(m, regex: false, caseSensitive: true, in: doc, pages: [i], limit: 1).first
                     ?? TextFinder.find(m, regex: false, caseSensitive: false, in: doc, pages: [i], limit: 1).first else {
-                throw ToolError("'\(m)' was not found on page \(i + 1).")
+                throw ToolError("'\(m)' was not found on page \(i + 1). Find the page with pdf_search, or see the lines with text_list_lines.")
             }
             let r = hit.rects[0]
             return Target(selection: try line(at: CGPoint(x: r.midX, y: r.midY), page: page), match: m)

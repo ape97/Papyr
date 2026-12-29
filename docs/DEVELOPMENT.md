@@ -42,12 +42,30 @@ docs/                       MCP.md, BENCH.md, PLATFORM.md, gifs/ and screenshots
 All scripts honour `PAPYR_BUILD_DIR` (default `build/dd.noindex`; use a `.noindex` name so Spotlight and Launchpad do not list build copies).
 Typical loop: edit, `./scripts/check.sh`, then copy `Papyr.app` from the build folder to `/Applications`.
 
+## Releases and updates
+
+`./scripts/release.sh` builds `build/release/Papyr-<version>.zip` (ad-hoc, stripped, designated requirement on the
+identifier, `papyr-mcp` inside `Contents/Helpers`), prints its SHA-256 and `RESULT: GREEN`. Publish it as a GitHub
+release of `ape97/Papyr` with tag `v<version>`; the app only accepts that zip name with GitHub's SHA-256 digest. Drafts
+and pre-releases are ignored.
+
+Code: `Papyr/Update/` (check, installer, save-before-install), tests: `Papyr/App/SelfTestUpdate.swift`.
+
+- `Papyr --check-update <json>`: one real request from the installed app, result as JSON, no window.
+- `Papyr --install-update`: the installed app starts and does what **Install** does.
+- End to end without GitHub: build a newer zip (`./scripts/release.sh MARKETING_VERSION=9.9.9`), put it into an empty
+  folder together with a `release.json` in the shape of GitHub's release answer (`tag_name` `v9.9.9`, `html_url`, and
+  `assets` with `name`, `browser_download_url` and `digest` `sha256:…`), then run the self-test of a lower version with
+  `PAPYR_SELFTEST=update PAPYR_UPDATE_E2E=<folder>`. It only ever replaces a copy in a throwaway folder.
+  `PAPYR_UPDATE_SHOTS=<folder>` renders the update views.
+
 ## Environment switches
 
 The app binary understands a few environment variables used by the scripts:
 
 - `PAPYR_SELFTEST=<suite,suite>` runs only the named suites (list in `SelfTest.swift`), for quick loops.
-- `PAPYR_SELFTEST=1` runs the headless logic tests (fonts, formats, editing, redaction, encryption, OCR, metadata, mouse, sharpness) and prints `RESULT: GREEN` or `RED`.
+- `PAPYR_SELFTEST=1` runs the headless logic tests (fonts, formats, editing, redaction, encryption, OCR, metadata, mouse, sharpness) and prints `RESULT: GREEN` or `RED`. It is invisible (`Papyr/App/Headless.swift`: activation policy prohibited, no window, sheet or popover reaches the screen, no beep); three checks that need an ordered window or the app's document scenes are skipped. `PAPYR_ONSCREEN=1` runs everything inside the real app with windows.
+- Demo and benchmark runs (`media.sh`, `bench.sh`) show windows and record the screen. They refuse to start without `PAPYR_ONSCREEN=1`; set it only when nobody is using the Mac.
 - `PAPYR_CORPUS=<dir>` opens every PDF of a folder (copies only!) and checks opening, text editing fidelity, redaction and saving.
 - `PAPYR_DEMO=<scene>` plays a scripted README scene on invented documents; `PAPYR_DEMO_OUT`, `PAPYR_APPEARANCE` and `PAPYR_DEMO_WIDTH` configure it. `PAPYR_DEMO_HOME` and `PAPYR_DEMO_TIMEOUT` are read by `scripts/demo-run.sh` (isolated home, run timeout), not by the app.
 - `PAPYR_BENCH=1` runs the benchmark; `PAPYR_TOOL=<tool>` starts a window with a tool preselected (handy for manual screenshots).

@@ -65,6 +65,7 @@ enum SelfTest {
         ("formats", { SelfTestFormats.run($0); await SelfTestFormats.cloud($0) }), ("geometry", { await SelfTestGeometry.run($0) }), ("speed", { await SelfTestSpeed.run($0) }), ("redact", { SelfTestRedact.run($0) }), ("bars", { await SelfTestBars.run($0) }), ("ocr", { await SelfTestOCR.run($0) }),
         ("phone", { await SelfTestPhone.run($0) }),
         ("forms", { await SelfTestForms.run($0) }),
+        ("update", { await SelfTestUpdate.run($0) }),
     ]
 
     static func execute() async {

@@ -7,7 +7,7 @@ app="$B/Build/Products/Release/Papyr.app/Contents/MacOS/Papyr"
 home="${PAPYR_DEMO_HOME:-build/media/home}"
 mkdir -p "$home" "$2"
 rm -rf "$home/Library/Application Support/Papyr"/draft*(N)
-envs=(CFFIXED_USER_HOME="${home:A}" PAPYR_DEMO_OUT="${2:A}" PAPYR_APPEARANCE="${3:-light}")
+envs=(CFFIXED_USER_HOME="${home:A}" PAPYR_PROFILE_DIR="${home:A}/profile" PAPYR_DEMO_OUT="${2:A}" PAPYR_APPEARANCE="${3:-light}")
 if [[ "$1" == bench:* ]]; then envs+=(PAPYR_BENCH="${1#bench:}"); else envs+=(PAPYR_DEMO="$1"); fi
 env "${envs[@]}" "$app" -ApplePersistenceIgnoreState YES -NSQuitAlwaysKeepsWindows NO -AppleLanguages "(en-US)" -AppleLocale en_US >"${2:A}/run-${1//:/-}.log" 2>&1 &
 pid=$!

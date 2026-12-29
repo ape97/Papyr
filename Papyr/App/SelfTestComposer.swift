@@ -518,6 +518,7 @@ enum SelfTestComposer {
 
     /// AppKit opens files on its own queue, and SwiftUI asks for an empty document there first.
     private static func opening(_ check: (Bool, String) -> Void) async {
+        guard !Headless.active else { return print("skip open: needs the app's document scenes (PAPYR_ONSCREEN=1)") }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("papyr-open-\(UUID().uuidString).pdf")
         defer { try? FileManager.default.removeItem(at: url) }
         SelfTest.makeSamplePDF().write(to: url)

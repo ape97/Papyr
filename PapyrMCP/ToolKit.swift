@@ -22,7 +22,7 @@ struct MCPTool {
 
     var descriptor: JSON {
         [
-            "name": name, "title": title, "description": description,
+            "name": name, "title": title, "description": Guide.describe(name, description),
             "inputSchema": ["type": "object", "properties": properties, "required": required, "additionalProperties": false] as JSON,
             "annotations": ["title": title, "readOnlyHint": readOnly, "destructiveHint": !readOnly, "idempotentHint": true, "openWorldHint": false],
         ]
@@ -89,7 +89,7 @@ enum S {
     static let page = int("Page number, 1-based.", min: 1)
     static let path = string("Absolute path of the PDF (or ~/...).")
     static let password = string("Password, only needed for protected PDFs. Never logged or echoed.")
-    static let output = string("Where to write the result (absolute path). Default: '<name> (edited).pdf' beside the input.")
+    static let output = string("Where to write the result (absolute path). Default: a new file beside the input, '<name> (…).pdf' with a suffix that fits the tool, e.g. (edited) or (redacted); the result reports the path.")
     static let overwrite = bool("Replace `output` if it already exists. Default false: the tool refuses instead.")
     static let color = string("Colour as #RRGGBB, #RRGGBBAA or a name (black, red, green, blue, yellow, orange, purple, gray, white).")
 
@@ -335,7 +335,7 @@ enum Files {
     static func existing(_ raw: String, name: String = "path") throws -> URL {
         let u = try url(raw, name: name)
         var dir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: u.path, isDirectory: &dir) else { throw ToolError("No file at '\(name)': \(u.path)") }
+        guard FileManager.default.fileExists(atPath: u.path, isDirectory: &dir) else { throw ToolError("No file at '\(name)': \(u.path). Check the spelling or ask the user for the path (library_search finds PDFs).") }
         if dir.boolValue, !["rtfd", "pages", "numbers", "key"].contains(u.pathExtension.lowercased()) {
             throw ToolError("'\(name)' is a folder, not a file: \(u.path)")
         }
@@ -362,8 +362,8 @@ enum Files {
         let encrypted = doc.isEncrypted
         var used: String?
         if doc.isLocked {
-            guard let password, !password.isEmpty else { throw ToolError("'\(name)' is password-protected: pass 'password'.") }
-            guard doc.unlock(withPassword: password) else { throw ToolError("The password for '\(name)' is wrong.") }
+            guard let password, !password.isEmpty else { throw ToolError("'\(name)' is password-protected: pass 'password'. Ask the user for it; never guess.") }
+            guard doc.unlock(withPassword: password) else { throw ToolError("The password for '\(name)' is wrong. Ask the user for the correct one.") }
             used = password
         } else if encrypted {
             used = ""
@@ -418,7 +418,7 @@ enum Files {
         }
         let folder = target.deletingLastPathComponent()
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &dir), dir.boolValue else {
-            throw ToolError("The output folder does not exist: \(folder.path)")
+            throw ToolError("The output folder does not exist: \(folder.path). Choose an existing folder for 'output'.")
         }
     }
 

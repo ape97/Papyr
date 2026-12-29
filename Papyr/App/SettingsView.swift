@@ -13,6 +13,7 @@ struct SettingsView: View {
             Button(resetDone ? "Save choice reset" : "Reset default save choice") {
                 UserDefaults.standard.removeObject(forKey: "saveChoice"); resetDone = true
             }.disabled(resetDone)
+            UpdateSettings()
         }
         .formStyle(.grouped)
         .frame(width: 420)

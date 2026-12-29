@@ -38,7 +38,7 @@ struct SaveSheet: View {
             if let failure { Text(failure).font(.callout).foregroundStyle(.red) }
             HStack {
                 if saving { ProgressView().controlSize(.small); Text("Saving…").font(.callout).foregroundStyle(.secondary) }
-                if ws.closeAfterSave || ws.quitAfterSave {
+                if ws.closeAfterSave || ws.quitAfterSave || ws.updateAnswer != nil {
                     Button("Don't Save", role: .destructive) { discard() }.disabled(saving)
                 }
                 Spacer()
@@ -52,14 +52,22 @@ struct SaveSheet: View {
             let last = SaveService.remembered
             choice = (last == .overwrite && !SaveService.canOverwrite(file)) ? .copyNext : last
         }
+        .onDisappear { ws.answerUpdate(false) }   // closed some other way
     }
 
     private func cancel() {
         ws.closeAfterSave = false; ws.quitAfterSave = false
+        ws.answerUpdate(false)
         dismiss()
     }
 
     private func discard() {
+        if ws.updateAnswer != nil {   // before an update nothing is thrown away yet
+            ws.discardedAt = file.changeCount
+            ws.answerUpdate(true)
+            dismiss()
+            return
+        }
         file.markSaved()
         ws.dirty = false
         dismiss()
@@ -78,7 +86,8 @@ struct SaveSheet: View {
         defer { saving = false }
         do {
             if SaveService.hasSource(file) { SaveService.remembered = choice }
-            guard try SaveService.save(file, choice: choice) != nil else { return }   // dialog cancelled: stay in the sheet
+            guard let saved = try SaveService.save(file, choice: choice) else { return }   // dialog cancelled: stay in the sheet
+            if ws.updateAnswer != nil { ws.savedForUpdate = saved }
             ws.dirty = false
             ws.contentChanged()
             dismiss()
@@ -91,6 +100,7 @@ struct SaveSheet: View {
     private func finishPending() {
         let close = ws.closeAfterSave, quit = ws.quitAfterSave
         ws.closeAfterSave = false; ws.quitAfterSave = false
+        ws.answerUpdate(true)
         if close || quit {
             let win = ws.window
             DispatchQueue.main.async {

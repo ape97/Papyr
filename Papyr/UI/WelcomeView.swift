@@ -60,6 +60,7 @@ struct WelcomeView: View {
                 }
             }
             .font(.callout)
+            UpdateNotice()
         }
         .padding(34)
         .frame(width: 640)
